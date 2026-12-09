@@ -37,6 +37,7 @@ import {
   CloseOutlined,
   PlusOutlined,
   InfoCircleOutlined,
+  ReloadOutlined,
 } from '@ant-design/icons';
 import { useDataStore } from '@/store/useDataStore';
 import { useSettingsStore } from '@/store/useSettingsStore';
@@ -48,6 +49,7 @@ import { getTargetLocations, writeTargetLocations } from '@/lib/bossclaw/targetL
 import { analyzeJob, fallbackApplicantGreeting } from '@/lib/bossclaw/matching';
 import { isModelConfigured } from '@/lib/bossclaw/providerPresets';
 import { DEFAULT_ANALYZE_GREETING_INSTRUCTIONS } from '@/lib/bossclaw/prompts';
+import { allSkillsWithState, isSkillEnabled, reloadSkills } from '@/lib/bossclaw/skills';
 import { normalizeStringList } from '@/lib/bossclaw/helpers';
 import { desensitizeResumeText } from '@/lib/bossclaw/resumeDesensitize';
 import { drawResumeImage } from '@/lib/bossclaw/resumeToImage';
@@ -135,6 +137,13 @@ export default function Resume() {
   const [previewMeta, setPreviewMeta] = useState<{ method: string; warning?: string } | null>(null);
   const [greetingBusy, setGreetingBusy] = useState(false);
   const [customPrompt, setCustomPrompt] = useState(storeGreetingPrompt || DEFAULT_ANALYZE_GREETING_INSTRUCTIONS);
+  // 打招呼语提示词的「默认值」动态取自 skills/greetings/SKILL.md（读不到才回退内置常量），
+  // 不再把提示词正文写死在页面里：改技能文件 → 点「重载技能」即可看到并预览最新规则。
+  const [skillPrompt, setSkillPrompt] = useState('');
+  const [greetingSkillOn, setGreetingSkillOn] = useState(true);
+  const promptDirtyRef = useRef(false);
+  /** 当前生效的默认提示词（技能正文 > 内置常量） */
+  const defaultGreetingPrompt = skillPrompt || DEFAULT_ANALYZE_GREETING_INSTRUCTIONS;
   const [testJobTitle, setTestJobTitle] = useState('全栈开发实习生');
   const [testJobDesc, setTestJobDesc] = useState(TEST_JOB_DESC);
   const [dragging, setDragging] = useState(false);
@@ -236,13 +245,41 @@ export default function Resume() {
     message.success('已存入「图片简历（投递附件）」，可在自动沟通中随打招呼语一并发送');
   };
 
-  // 页面加载时回填全局 store 中已保存的自定义打招呼语提示词（刷新后仍可见）
-  useEffect(() => {
-    if (storeGreetingPrompt) {
-      setCustomPrompt(storeGreetingPrompt);
+  /**
+   * 从磁盘读取「打招呼语」技能的提示词正文（skills/greetings/SKILL.md，userData 同名覆盖版优先，
+   * 见 skills.ts::skillInstructionsFor）。返回空串表示 IPC 不可用 / 技能文件缺失 → 调用方回退内置常量。
+   */
+  const loadGreetingSkillPrompt = async (): Promise<string> => {
+    try {
+      await reloadSkills(); // 强制重读 SKILL.md，改完文件即时可见
+      const body = String(allSkillsWithState().find((s) => s.id === 'greetings')?.instructions || '').trim();
+      setSkillPrompt(body);
+      setGreetingSkillOn(isSkillEnabled('greetings'));
+      return body;
+    } catch {
+      return '';
     }
+  };
+
+  // 页面加载：回填已保存的自定义提示词；没有自定义时显示「当前生效」的技能提示词（动态，不写死）
+  useEffect(() => {
+    void (async () => {
+      const body = await loadGreetingSkillPrompt();
+      if (!storeGreetingPrompt && !promptDirtyRef.current && body) setCustomPrompt(body);
+    })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // 「重载技能」：技能文件改完不重启即可刷新提示词正文
+  const onReloadSkillPrompt = async () => {
+    const body = await loadGreetingSkillPrompt();
+    if (!body) {
+      message.warning('未读取到技能文件 skills/greetings/SKILL.md，继续使用内置默认提示词');
+      return;
+    }
+    if (!promptDirtyRef.current) setCustomPrompt(body);
+    message.success('已从 skills/greetings/SKILL.md 读取最新提示词规则');
+  };
 
   // 外部（如 agent 经 MCP dataSetResume 写过简历）更新 store 后，同步到本地输入框 state，
   // 否则输入框仍显示旧原文。用户手动输入时 store 不变，不会打断编辑。
@@ -350,9 +387,10 @@ export default function Resume() {
     }
     setGreetingBusy(true);
     try {
-      // 保存用户编辑的提示词到 store（工作台岗位分析 / 定制简历求职信共用）
+      // 保存用户编辑的提示词到 store（工作台岗位分析 / 定制简历求职信共用）；
+      // 与「当前生效默认值」（技能正文）一致时不落库，避免把技能正文固化成自定义覆盖
       const trimmed = customPrompt.trim();
-      setGreetingPromptStore(trimmed && trimmed !== DEFAULT_ANALYZE_GREETING_INSTRUCTIONS ? trimmed : '');
+      setGreetingPromptStore(trimmed && trimmed !== defaultGreetingPrompt.trim() ? trimmed : '');
       const p = useDataStore.getState().profile;
       const job: JobMeta = { title: testJobTitle.trim() || '测试岗位', description: testJobDesc.trim(), company: '' };
       // 复用工作台同一分析链路（同提示词、同校验），保证预览与工作台真实生成一致；
@@ -373,7 +411,13 @@ export default function Resume() {
             }
           : { method: 'ai', warning: undefined }
       );
-      message.success(isLocal ? 'AI 不可用，已按本地规则生成打招呼语' : '已按工作台提示词生成 1 条针对该岗位 JD 的打招呼语');
+      message.success(
+        isLocal
+          ? 'AI 不可用，已按本地规则生成打招呼语'
+          : greetingSkillOn
+            ? '已按「打招呼语」技能提示词（skills/greetings/SKILL.md）生成 1 条招呼语'
+            : '已按本页自定义提示词生成 1 条针对该岗位 JD 的打招呼语'
+      );
     } catch (err: any) {
       const job: JobMeta = { title: testJobTitle.trim() || '测试岗位', description: testJobDesc.trim(), company: '' };
       const local = fallbackApplicantGreeting(job, useDataStore.getState().profile);
@@ -395,14 +439,21 @@ export default function Resume() {
 
   const onSavePrompt = () => {
     const trimmed = customPrompt.trim();
-    setGreetingPromptStore(trimmed && trimmed !== DEFAULT_ANALYZE_GREETING_INSTRUCTIONS ? trimmed : '');
-    message.success('打招呼语提示词已保存（工作台岗位分析 / 简历中心预览 / 定制简历求职信共用）');
+    setGreetingPromptStore(trimmed && trimmed !== defaultGreetingPrompt.trim() ? trimmed : '');
+    promptDirtyRef.current = false;
+    message.success(
+      greetingSkillOn
+        ? '提示词已保存；但「打招呼语」技能启用中优先生效，需在设置里关闭该技能后此处才生效'
+        : '打招呼语提示词已保存（工作台岗位分析 / 简历中心预览 / 定制简历求职信共用）'
+    );
   };
 
   const onResetPrompt = () => {
-    setCustomPrompt(DEFAULT_ANALYZE_GREETING_INSTRUCTIONS);
+    // 默认值动态取自技能文件（读不到才是内置常量），不再写死成代码里的常量
+    setCustomPrompt(defaultGreetingPrompt);
     setGreetingPromptStore('');
-    message.info('已恢复为系统默认提示词');
+    promptDirtyRef.current = false;
+    message.info('已恢复为当前生效的默认提示词（skills/greetings/SKILL.md）');
   };
 
   const onSave = () => {
@@ -677,31 +728,44 @@ export default function Resume() {
           <Col xs={24} lg={12}>
             <div className="resume-block">
               <div className="resume-block__head">
-                <span className="resume-block__title">提示词正文</span>
+                <span className="resume-block__title">
+                  提示词正文
+                  <Tag
+                    style={{ marginInlineStart: 8 }}
+                    color={greetingSkillOn ? 'blue' : storeGreetingPrompt ? 'green' : 'default'}
+                  >
+                    {greetingSkillOn ? '技能 SKILL.md 生效中' : storeGreetingPrompt ? '本页自定义生效中' : '系统内置兜底'}
+                  </Tag>
+                </span>
                 <Space size={8} wrap>
                   <Button icon={<SaveOutlined />} size="small" onClick={onSavePrompt}>保存提示词</Button>
-                  <Button size="small" onClick={onResetPrompt} disabled={customPrompt === DEFAULT_ANALYZE_GREETING_INSTRUCTIONS}>恢复默认</Button>
+                  <Button icon={<ReloadOutlined />} size="small" onClick={() => void onReloadSkillPrompt()}>重载技能</Button>
+                  <Button size="small" onClick={onResetPrompt} disabled={customPrompt.trim() === defaultGreetingPrompt.trim()}>恢复默认</Button>
                 </Space>
               </div>
               <TextArea
                 className="resume-prompt-ta"
                 value={customPrompt}
-                onChange={(e) => setCustomPrompt(e.target.value)}
+                onChange={(e) => {
+                  promptDirtyRef.current = true;
+                  setCustomPrompt(e.target.value);
+                }}
                 rows={10}
-                placeholder="在此编辑 AI 打招呼语提示词，控制生成口吻、开头格式、长度、安全红线等..."
+                placeholder="默认值动态读取 skills/greetings/SKILL.md；也可在此写自定义提示词（需在设置里关闭「打招呼语」技能才生效）"
               />
               <p className="resume-block__hint resume-hint-row">
-                <span>留空或默认值用系统内置；同步工作台 / 简历预览 / 求职信</span>
+                <span>默认值动态取自 skills/greetings/SKILL.md（不写死）；保存后同步工作台 / 简历预览 / 求职信</span>
                 <Tooltip
                   title={
-                    '留空或与默认一致（=「恢复默认」后的文本）时，生成走系统内置提示词；点「保存提示词」后同步到「工作台岗位分析」「简历中心预览」与「定制简历求职信」。'
-                    + '注意：「设置 → AI / LLM 配置 → AI 技能（Skills 层）」里的「打招呼语（工作台定制）」技能默认启用且优先生效——'
-                    + '需先关闭该技能，此处的自定义提示词才会生效。'
+                    greetingSkillOn
+                      ? '当前生效的是「设置 → AI / LLM 配置 → AI 技能（Skills 层）」里的「打招呼语（工作台定制）」技能，正文即 skills/greetings/SKILL.md。'
+                        + '此输入框保存的自定义提示词需在该设置里关闭此技能后才会生效；技能正文改完后点「重载技能」即可刷新显示与预览。'
+                      : '「打招呼语」技能已关闭，此处保存的提示词将直接用于「工作台岗位分析」「简历中心预览」与「定制简历求职信」；恢复默认则回到 skills/greetings/SKILL.md 的正文。'
                   }
                 >
                   <span className="resume-hint-row__skill">
                     <InfoCircleOutlined />
-                    设置里关闭该技能后生效
+                    {greetingSkillOn ? '技能启用中，优先生效' : '技能已关闭，此处生效'}
                   </span>
                 </Tooltip>
               </p>

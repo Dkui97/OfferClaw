@@ -39,28 +39,68 @@ function authDir() {
   return path.join(dataHome, 'CodeBuddyExtension', 'Data', 'Public', 'auth');
 }
 
-function findAuthFile() {
+function listAuthFiles() {
   try {
     const dir = authDir();
-    const file = fs.readdirSync(dir).filter((n) => n.toLowerCase().endsWith('.info')).sort()[0];
-    return file ? path.join(dir, file) : '';
+    return fs
+      .readdirSync(dir)
+      .filter((n) => n.toLowerCase().endsWith('.info'))
+      .map((n) => path.join(dir, n));
   } catch {
-    return '';
+    return [];
   }
 }
 
-function readSession() {
-  const filePath = findAuthFile();
-  if (!filePath) throw wbError('WORKBUDDY_NOT_LOGGED_IN', '请先安装并登录 WorkBuddy 桌面端');
-  let session;
+/** 读取单份登录文件；缺 accessToken / 解析失败返回 null（供多文件择优时跳过坏文件，不抛错） */
+function readSessionFile(filePath) {
   try {
-    session = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    const session = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    const auth = session && session.auth;
+    if (!auth || !auth.accessToken) return null;
+    return { filePath, session, auth, account: (session && session.account) || {} };
   } catch {
-    throw wbError('WORKBUDDY_AUTH_INVALID', 'WorkBuddy 登录文件无法解析，请在桌面端重新登录');
+    return null;
   }
-  const auth = session && session.auth;
-  if (!auth || !auth.accessToken) throw wbError('WORKBUDDY_TOKEN_MISSING', '登录文件里没有访问令牌，请在桌面端重新登录');
-  return { filePath, session, auth, account: (session && session.account) || {} };
+}
+
+/**
+ * 选取当前有效的登录文件（多份并存时择优，不再按文件名取第一个）。
+ *
+ * 背景：桌面端每次重新登录会新写一份 `workbuddy-desktop.info`，但旧会话的带时间戳快照
+ * （`workbuddy-desktop.<ISO 时间>.<pid>.<uuid>.info`）仍留在 auth 目录里。旧实现
+ * `readdirSync().sort()[0]` 按字母序恰好先命中这些旧快照（'.2…' < '.i…'），而服务端在重新登录
+ * 时已吊销旧 token、本地 expiresAt 却仍显示"未过期"，于是无论怎么重登都稳定报
+ * 「登录已失效（401）」。
+ *
+ * 现改为：全部解析 → 取 expiresAt 最新的一份（同分再看文件 mtime），坏文件直接跳过。
+ */
+function findAuthFile() {
+  let best = '';
+  let bestScore = -Infinity;
+  for (const filePath of listAuthFiles()) {
+    const loaded = readSessionFile(filePath);
+    if (!loaded) continue;
+    let mtime = 0;
+    try {
+      mtime = fs.statSync(filePath).mtimeMs;
+    } catch {
+      /* 拿不到 mtime 时按 0 处理，仅影响同 expiresAt 时的排序 */
+    }
+    const score = (Number(loaded.auth.expiresAt || 0) || 0) * 1000 + mtime;
+    if (score > bestScore) {
+      best = filePath;
+      bestScore = score;
+    }
+  }
+  return best;
+}
+
+function readSession() {
+  const files = listAuthFiles();
+  if (!files.length) throw wbError('WORKBUDDY_NOT_LOGGED_IN', '请先安装并登录 WorkBuddy 桌面端');
+  const filePath = findAuthFile();
+  if (!filePath) throw wbError('WORKBUDDY_AUTH_INVALID', 'WorkBuddy 登录文件无法解析或缺少访问令牌，请在桌面端重新登录');
+  return readSessionFile(filePath);
 }
 
 function headers(auth, account, productName) {
@@ -249,8 +289,8 @@ function createWorkBuddyClient({ fetchImpl, productName = 'BossClaw' } = {}) {
     // 连接自检不带 reasoning_effort，避免把「网关不认参」误判成「连不上」
     const useEffortByDefault = opts.test !== true;
 
-    const send = async (useEffort) => {
-      const loaded = await getSession();
+    const send = async (useEffort, loadedOverride) => {
+      const loaded = loadedOverride || (await getSession());
       const body = {
         model,
         messages,
@@ -284,6 +324,21 @@ function createWorkBuddyClient({ fetchImpl, productName = 'BossClaw' } = {}) {
       return await send(true);
     } catch (err) {
       const statusCode = Number(err && err.status) || 0;
+      // 401：服务端已吊销该 token（桌面端重新登录 / 会话被顶掉）。本地 expiresAt 未必过期，
+      // 光看时间判断不出来 → 必须显式刷新一次再重试，而不是直接让用户「去桌面端重新登录」。
+      if (statusCode === 401) {
+        try {
+          const refreshed = await refresh(readSession());
+          return await send(true, refreshed);
+        } catch (refreshErr) {
+          // 刷新也失败（无 refreshToken / 已被吊销）→ 抛出带原因的可读提示
+          throw wbError(
+            'WORKBUDDY_RELOGIN_REQUIRED',
+            `WorkBuddy 登录已失效，且自动刷新失败（${(refreshErr && refreshErr.message) || '未知原因'}）。请在桌面端重新登录后重试`,
+            401,
+          );
+        }
+      }
       const is4xx = (statusCode >= 400 && statusCode < 500) || /4\d\d/.test(String((err && err.message) || err));
       if (!is4xx || !useEffortByDefault) throw err;
       // 老网关不认识 reasoning_effort：去掉该参数重试一次
