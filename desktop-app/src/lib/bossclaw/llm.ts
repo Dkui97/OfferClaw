@@ -833,6 +833,11 @@ export interface AICacheMeta {
   scope: AICacheScope;
   /** 有效期毫秒，缺省按作用域内置默认值 */
   ttlMs?: number;
+  /**
+   * 跳过读取缓存（强制重新请求，新结果仍写回缓存）。
+   * 用于用户显式「重新生成」：输入没变时缓存 key 不变，不跳过就永远拿回上一次的旧内容。
+   */
+  noCache?: boolean;
 }
 
 interface AICacheEntry {
@@ -1144,7 +1149,7 @@ export async function cachedCallModel(
   const now = Date.now();
   // P1-01：进程内一级缓存——首次调用才 parse 一次 localStorage，之后全部内存查表
   const map = getCache();
-  const hit = map[key];
+  const hit = cacheMeta.noCache ? undefined : map[key];
   if (hit && hit.ts + hit.ttlMs > now) {
     // P30：命中不写盘——命中计数（hits）仅作内存统计，避免「读缓存」触发对整份缓存
     // （上限 2.5MB）的全量 JSON.stringify + localStorage 写盘（网络慢/批量重复分析时

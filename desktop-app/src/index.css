@@ -3293,6 +3293,17 @@ html[data-theme='dark'] .job-fit-tag {
 .job-greeting-label {
   font-size: 11px;
   color: var(--fg-muted);
+  /* 左侧说明文案 + 右侧「重新生成」按钮同一行（link 按钮压缩内边距贴合小字标题） */
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.job-greeting-label .ant-btn-link {
+  height: auto;
+  padding: 0;
+  font-size: 11px;
 }
 
 .job-error {

@@ -135,9 +135,16 @@ function pickRealAward(facts: ProfileFacts | undefined): string {
   return honor ? stripYear(honor) : '';
 }
 
-// 本地确定性主人打招呼语兜底模板：以真实简历事实为骨架（身份/技能/荣誉），
+// 本地确定性主人打招呼语兜底模板：以真实简历事实为骨架（身份/亮点/荣誉），
 // 不再出现「我是教育经历」这类把表单小标题当身份、或「有相关项目实践」这种凭空捏造的表述。
 // 校名披露口径与 AI 路径一致（schoolTier.ts）：非 985/211 院校不写校名，只留专业/学历。
+//
+// 口径与 AI 提示词保持一致（skills/greetings/SKILL.md / DEFAULT_ANALYZE_GREETING_INSTRUCTIONS）：
+//   · 「您好，我想应聘贵公司的{岗位名}」开头锚点；
+//   · 身份句只写学历/专业（校名按 above 口径）；
+//   · 亮点只挑 **1-2 个**与岗位最相关的方向，写成「有相关实践」，**不罗列技术栈清单**
+//     （旧实现写「技能涉及 A、B、C」正是在罗列，AI 路径明令禁止，兜底也不该破例）；
+//   · 结尾表达对该岗位工作内容的兴趣与沟通意愿，不承诺薪资/到岗/面试时间，单行输出。
 export function fallbackApplicantGreeting(job: JobMeta, profile: Profile | null): string {
   const title = String(job?.title || '该岗位').trim();
   const skills = normalizeStringList(profile?.facts?.skills, 30);
@@ -148,18 +155,20 @@ export function fallbackApplicantGreeting(job: JobMeta, profile: Profile | null)
     String(profile?.hardConstraints?.experience || '').includes('在校');
   const { allowSchoolName } = resolveSchoolTier(education);
   const identity = identityFromEducation(education, degree, student, allowSchoolName);
-  const relevant = pickRelevantSkills(skills, job, 3);
-  const showSkills = relevant.length ? relevant : skills.slice(0, 3);
+  // 只取 2 个最相关方向（第 3 个开始就是清单了），与「1-2 个亮点」口径一致
+  const relevant = pickRelevantSkills(skills, job, 2);
+  const showSkills = relevant.length ? relevant : skills.slice(0, 2);
   const award = pickRealAward(profile?.facts);
 
-  const body: string[] = [];
-  if (identity) body.push(`我是${identity}`);
-  // M-19：本地兜底**不得**给技能硬加「熟悉」前缀 —— 会把简历里写「了解」的技能升格为「熟悉」。
-  // 兜底只表达「简历技能区列出了这些」，不附加水平描述语（水平由 AI 或原文决定）。
-  if (showSkills.length) body.push(`技能涉及${showSkills.join('、')}`);
-  if (award) body.push(`曾获${award}`);
   const parts = [`您好，我想应聘贵公司的${title}岗位。`];
-  if (body.length) parts.push(`${body.join('，')}。`);
+  if (identity) parts.push(`我是${identity}。`);
+  // M-19：本地兜底**不得**给技能硬加「熟悉」前缀 —— 会把简历里写「了解」的技能升格为「熟悉」。
+  // 兜底只表达「在这个方向有相关实践」，不附加水平描述语（水平由 AI 或原文决定）。
+  if (showSkills.length) {
+    const focus = showSkills.length > 1 ? `${showSkills[0]}、${showSkills[1]}` : showSkills[0];
+    parts.push(`在${focus}方向有相关实践积累。`);
+  }
+  if (award) parts.push(`曾获${award}。`);
   parts.push('对该岗位的工作内容很感兴趣，希望有机会进一步沟通，谢谢。');
   return clampGreetingText(parts.join('').replace(/。{2,}/g, '。'), GREETING_MAX_CHARS);
 }
@@ -391,6 +400,11 @@ export async function analyzeJob(
      * 用户永远看不到提示词效果。工作台/采集链路不传该参数，行为不变。
      */
     skipHardBlockShortCircuit?: boolean;
+    /**
+     * 强制重新请求（不吃 AI 结果缓存）。供工作台「重新生成招呼语」使用：
+     * 简历/画像/岗位/提示词都没变时缓存 key 不变，不跳过就永远拿回上一次（可能是本地兜底）的旧结果。
+     */
+    noCache?: boolean;
   }
 ): Promise<JobAnalysis> {
   if (!profile) throw new Error('请先生成职业画像');
@@ -495,7 +509,7 @@ ${untrustedJobSection(parts.jobJson)}${localAnchorSection}`,
       ],
       model,
       { maxTokens: 3200 }, // 含 reason/greeting/五维 evidence，较默认下限放宽防截断
-      { scope: 'job-analysis' }
+      { scope: 'job-analysis', noCache: opts?.noCache }
     );
     result.greeting = await settleGreetingLength(normalizeApplicantGreeting(result, job, profile), {
       job,

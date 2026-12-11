@@ -30,6 +30,7 @@ import { ChevronDown } from '@/components/ChevronDown';
 import { LogConsole } from '@/components/LogConsole';
 import { rerankPending, promoteApprovedToQueue } from '@/lib/bossclaw/priority';
 import { analyzeJob, resolveQueueMinScore } from '@/lib/bossclaw/matching';
+import { isModelConfigured } from '@/lib/bossclaw/providerPresets';
 import { fitLevelLabel } from '@/lib/bossclaw/fitLevel';
 import { isLocationExcluded } from '@/lib/bossclaw/locationFilter';
 import { isCompanyExcluded } from '@/lib/bossclaw/companyFilter';
@@ -281,6 +282,8 @@ export default function Workbench() {
   const [showIgnored, setShowIgnored] = useState(false);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
   const [jobsExpanded, setJobsExpanded] = useState(false);
+  /** 正在「重新生成招呼语」的岗位 id（卡片内按钮 loading，避免并发点） */
+  const [regeneratingId, setRegeneratingId] = useState('');
   const webviewApi = useRef<WebviewApi | null>(null);
   // P02：岗位解析请求的去重占位。extractLock 拒绝并发点击；seq token 让超时兜底不会串到新请求。
   const pendingExtract = useRef<{ resolve: (job: JobMeta) => void; seq: number } | null>(null);
@@ -806,6 +809,52 @@ export default function Workbench() {
     if (item?.riskBlocked) { message.warning('该岗位曾触发平台风控拦截（验证/封禁），禁止重试，请人工核对'); return; }
     updatePending(id, { status: 'pending', retryCount: (item?.retryCount || 0) + 1, error: '', riskBlocked: false, needsReview: false });
     addLog('info', '已重置该岗位，可重新分析/投递');
+  };
+
+  /**
+   * 重新生成该岗位招呼语（= 重新跑一次岗位分析，取其中的 greeting）。
+   * 提示词来源沿用 analyzeJob 的既有优先级：技能「打招呼语（工作台定制）」启用 → 用技能正文；
+   * 技能关闭 → 用简历中心「提示词正文」输入框保存的内容；都没有 → 内置默认。
+   * 必须带 noCache：简历/画像/岗位/提示词没变时缓存 key 不变，否则永远取回上一次的旧结果。
+   * 卡片显示「本地规则分析」= 入队时 AI 不可用（未配置 / 401 / 网络失败）走了本地模板，
+   * 这类招呼语与提示词无关，AI 恢复后点这里即可换成 AI 生成。
+   */
+  const onRegenerateGreeting = async (id: string) => {
+    const item = useDataStore.getState().pending.find((p) => p.id === id);
+    if (!item?.job) { message.warning('缺少岗位信息，无法重新生成招呼语'); return; }
+    const cfg = useSettingsStore.getState().config;
+    if (!isModelConfigured(cfg.model)) {
+      message.warning('当前是本地规则兜底招呼语（AI 不可用）。请先在设置里配置 AI / 登录 WorkBuddy 后再重新生成');
+      return;
+    }
+    const data = useDataStore.getState();
+    if (!data.profile) { message.warning('请先在简历中心生成并保存职业画像'); return; }
+    setRegeneratingId(id);
+    try {
+      const analysis = await analyzeJob(
+        item.job,
+        data.profile,
+        data.resumeText,
+        cfg,
+        cfg.model,
+        data.greetingPrompt || undefined,
+        { noCache: true },
+      );
+      if (analysis.scoreSource === 'local') {
+        addLog('warn', `重新生成招呼语失败：${cleanTitle(item.job.title) || ''}（${analysis.reason || 'AI 未返回结果'}）`);
+        message.warning(`AI 未成功返回，已保留原招呼语：${analysis.reason || '未知原因'}`);
+        return;
+      }
+      // 连同分析一起更新（分数/理由也可能变），招呼语覆盖为最新生成结果
+      updatePending(id, { analysis, deliveryGreeting: analysis.greeting });
+      addLog('info', `已重新生成招呼语：${cleanTitle(item.job.title) || ''}`);
+      message.success('已重新生成招呼语');
+    } catch (err: any) {
+      addLog('error', `重新生成招呼语失败：${err?.message || err}`);
+      message.error(`重新生成失败：${err?.message || err}`);
+    } finally {
+      setRegeneratingId('');
+    }
   };
 
   const onIgnore = (id: string) => updatePending(id, { status: 'ignored' });
@@ -3270,17 +3319,36 @@ export default function Workbench() {
                         )}
                         {p.analysis?.reason && <div className="job-reason">{p.analysis.reason}</div>}
                         {p.analysis?.aiNote && <div className="job-ainote">{p.analysis.aiNote}</div>}
-                        {p.deliveryGreeting || p.analysis?.greeting ? (
-                          <div className="job-greeting-editor">
-                            <div className="job-greeting-label">{isPending ? '将以求职者身份发送，可直接修改' : '已生成的招呼语，可编辑后重新使用'}</div>
+                        {/* 招呼语区：有/无招呼语都给出同一个「生成/重新生成」入口——
+                            无招呼语时也按同一套提示词规则现生成，而不是只留一句「暂无招呼语」 */}
+                        <div className="job-greeting-editor">
+                          <div className="job-greeting-label">
+                            <span>
+                              {p.deliveryGreeting || p.analysis?.greeting
+                                ? (isPending ? '将以求职者身份发送，可直接修改' : '已生成的招呼语，可编辑后重新使用')
+                                : '暂无招呼语，可按当前提示词生成'}
+                            </span>
+                            <Button
+                              size="small"
+                              type="link"
+                              icon={<ReloadOutlined />}
+                              loading={regeneratingId === p.id}
+                              disabled={!!regeneratingId && regeneratingId !== p.id}
+                              onClick={() => { void onRegenerateGreeting(p.id); }}
+                              title="按当前生效的提示词生成招呼语：技能「打招呼语（工作台定制）」启用时用技能正文，关闭后用简历中心「提示词正文」；输入未变也会强制重新请求，不吃旧缓存"
+                            >
+                              {p.deliveryGreeting || p.analysis?.greeting ? '重新生成' : '生成招呼语'}
+                            </Button>
+                          </div>
+                          {p.deliveryGreeting || p.analysis?.greeting ? (
                             <GreetingEditor
                               value={p.deliveryGreeting || p.analysis?.greeting || ''}
                               onCommit={(v) => updatePending(p.id, { deliveryGreeting: v })}
                             />
-                          </div>
-                        ) : (
-                          <Text type="secondary" style={{ fontSize: 12, padding: '4px 0' }}>暂无招呼语</Text>
-                        )}
+                          ) : (
+                            <Text type="secondary" style={{ fontSize: 12 }}>暂无招呼语</Text>
+                          )}
+                        </div>
                         {/* 企业工商（P1-5 A 层）：只读公司主页自身字段，只做提示，不参与投递判定 */}
                         <CompanyBizPanel
                           company={String(p.job?.company || '')}
