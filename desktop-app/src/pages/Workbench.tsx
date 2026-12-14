@@ -30,6 +30,7 @@ import { ChevronDown } from '@/components/ChevronDown';
 import { LogConsole } from '@/components/LogConsole';
 import { rerankPending, promoteApprovedToQueue } from '@/lib/bossclaw/priority';
 import { analyzeJob, resolveQueueMinScore } from '@/lib/bossclaw/matching';
+import { withJobEmployment, detectJobEmployment } from '@/lib/bossclaw/jobMatch';
 import { isModelConfigured } from '@/lib/bossclaw/providerPresets';
 import { fitLevelLabel } from '@/lib/bossclaw/fitLevel';
 import { isLocationExcluded } from '@/lib/bossclaw/locationFilter';
@@ -650,11 +651,13 @@ export default function Workbench() {
       return;
     }
 
+    // 用工类型（兼职/实习/全职）本地确定性识别后随岗位入库：卡片展示 + AI 输入共用同一口径
+    const jobMeta = withJobEmployment(job);
     try {
       addLog('info', `AI 正在分析岗位：${job.title || job.url}`);
       const customGreetingPrompt = useDataStore.getState().greetingPrompt;
-      const analysis = await analyzeJob(job, profile, useDataStore.getState().resumeText, config, config.model, customGreetingPrompt || undefined);
-      const item = makePendingItem(job, analysis, analysis.greeting, runId);
+      const analysis = await analyzeJob(jobMeta, profile, useDataStore.getState().resumeText, config, config.model, customGreetingPrompt || undefined);
+      const item = makePendingItem(jobMeta, analysis, analysis.greeting, runId);
       // 同链接查重+自愈：若该岗位已入队，绝不叠卡，且一律提醒「已在队列」。
       // 信息处置三原则：
       //  1) 本次解析不全（提取失败/10s 超时兜底/风控码）且旧卡完整 → 保留旧卡完整信息，绝不降级成「补全」；
@@ -681,7 +684,7 @@ export default function Workbench() {
         }
         if (oldIncomplete) {
           // 旧卡不全 + 本次解析完整：原地自愈补齐
-          setPending(useDataStore.getState().pending.map((p) => (p.id === dup.id ? { ...p, job, analysis, deliveryGreeting: String(analysis.greeting || p.deliveryGreeting || '').trim() } : p)));
+          setPending(useDataStore.getState().pending.map((p) => (p.id === dup.id ? { ...p, job: jobMeta, analysis, deliveryGreeting: String(analysis.greeting || p.deliveryGreeting || '').trim() } : p)));
           message.success('该岗位已在队列中，已补齐公司/地点/薪资信息');
           addLog('info', `已补齐同链接旧卡信息：${job.title || ''}（原：${old.title || old.company || '未知'}）`);
           recomputeStats();
@@ -689,7 +692,7 @@ export default function Workbench() {
         }
         if (!fieldsSame) {
           // 新旧都完整但字段不一致：以本次详情页权威解析刷新
-          setPending(useDataStore.getState().pending.map((p) => (p.id === dup.id ? { ...p, job, analysis, deliveryGreeting: String(analysis.greeting || p.deliveryGreeting || '').trim() } : p)));
+          setPending(useDataStore.getState().pending.map((p) => (p.id === dup.id ? { ...p, job: jobMeta, analysis, deliveryGreeting: String(analysis.greeting || p.deliveryGreeting || '').trim() } : p)));
           message.info('该岗位已在队列中，已刷新为最新信息');
           addLog('info', `已刷新同链接旧卡为网页权威信息：${job.title || ''}（原：${old.title || old.company || '未知'}）`);
           recomputeStats();
@@ -709,7 +712,7 @@ export default function Workbench() {
         message.warning('岗位信息解析不全（页面可能未加载完成或需先登录）。请确认已打开岗位详情页后重新点「加入任务」');
         addLog('warn', `解析信息不全，未加入队列：${job.title || job.url}（${String((err as Error)?.message || err).slice(0, 160)}）`);
       } else {
-        addPendingItem({ id: runId, runId, job, status: 'pending', createdAt: Date.now(), retryCount: 0, deliveryGreeting: '' });
+        addPendingItem({ id: runId, runId, job: jobMeta, status: 'pending', createdAt: Date.now(), retryCount: 0, deliveryGreeting: '' });
         addLog('error', `岗位分析失败，已加入待处理：${err?.message || err}`);
       }
     }
@@ -1148,10 +1151,13 @@ export default function Workbench() {
       addSkipLogOnce('info', `跳过「${job?.title || '岗位'}」（${jd.reason}）`);
       return false;
     }
+    // 兼职岗位豁免（用户口径）：求职城市 / 学历 / 面试方式 / JD 截止日期这些偏好类门槛对兼职不适用
+    // （兼职跨城、远程、短期滚动招人），本地硬约束层同样豁免，见 jobMatch.collectHardBlocksFromCtx。
+    const isParttimeJob = detectJobEmployment(job).type === 'parttime';
     // JD 截止日期已过（确定性过滤）：猎聘 JD 末尾常带「截止日期：YYYY年MM月DD日」，
     // 过期岗位无投递价值。此处前置拦截，省掉后续 AI 分析（jobMatch 里还有同一条硬约束兜底，
     // 保证「加入任务」等不经 ingestJob 的入口同样被拦）。判定口径唯一权威见 jobExpiry.ts。
-    if (isExpiryFilterEnabled(cfg, job?.platform, PLATFORM_EXPIRY_DEFAULT[String(job?.platform || '')] ?? false)) {
+    if (!isParttimeJob && isExpiryFilterEnabled(cfg, job?.platform, PLATFORM_EXPIRY_DEFAULT[String(job?.platform || '')] ?? false)) {
       const exp = checkJobExpiry(job);
       if (exp.expired) {
         addSkipLogOnce('info', `跳过「${job?.title || '岗位'}」（${exp.reason}）`);
@@ -1159,14 +1165,16 @@ export default function Workbench() {
       }
     }
     const imFilterC = cfg.interviewModeFilter || 'any';
-    if (imFilterC !== 'any') {
+    if (!isParttimeJob && imFilterC !== 'any') {
       const modeC = detectInterviewMode(job);
       if (modeC !== 'unknown' && modeC !== imFilterC) {
         addSkipLogOnce('info', `跳过「${job?.title || '岗位'}」（面试方式与设定冲突）`);
         return false;
       }
     }
-    const meta: JobMeta = { ...job, url, jobId, interviewMode: detectInterviewMode(job) };
+    // 用工类型（兼职/实习/全职）：JD「工作周期：长期兼职」「结算方式：日结」等在这里落库，
+    // 卡片可显示兼职标、AI 输入也带结构化字段（否则兼职岗位会被画像默认的「全职」判成求职类型冲突）
+    const meta: JobMeta = withJobEmployment({ ...job, url, jobId, interviewMode: detectInterviewMode(job) });
     try {
       const customGreetingPrompt = useDataStore.getState().greetingPrompt;
       const analysis = await analyzeJob(meta, profile, data.resumeText, cfg, cfg.model, customGreetingPrompt || undefined);
@@ -2922,6 +2930,19 @@ export default function Workbench() {
     );
   };
 
+  // 用工类型标签（兼职）：JD「工作周期：长期兼职」「结算方式：日结」等被本地识别为兼职岗位时展示，
+  // 让「我搜的是兼职」一眼可核对（只作展示，不改判定与排序）。
+  const employmentTypeTag = (p: PendingItem) => {
+    if (p.job?.employmentType !== 'parttime') return null;
+    const detail = [p.job?.workPeriod, p.job?.settlement].filter(Boolean).join(' · ');
+    const isDaily = /日结/.test(String(p.job?.settlement || '')) || /日结/.test(detail);
+    return (
+      <Tooltip title={`用工类型：兼职（从 JD「工作周期 / 结算方式」识别）${detail ? `｜${detail}` : ''}`}>
+        <span className="job-info-chip job-info-chip--purple">{isDaily ? '兼职·日结' : '兼职'}</span>
+      </Tooltip>
+    );
+  };
+
   // 正在进行的采集任务文案（岗位信息行展示 + 超长时 tooltip 全文）
   const visualInfoText = `${
     visualItem.index || visualItem.total ? `${visualItem.index}/${visualItem.total}` : '准备中…'
@@ -3286,6 +3307,7 @@ export default function Workbench() {
                             </>
                           )}
                           {welfareTag(p)}
+                          {employmentTypeTag(p)}
                           {interviewModeTag(p)}
                           {/* 工商摘要（只读公司主页字段）：注销/吊销等状态一眼可见，正常态则显示注册资本 */}
                           {p.job?.companyProfile && bizProfileTag(p.job.companyProfile) ? (

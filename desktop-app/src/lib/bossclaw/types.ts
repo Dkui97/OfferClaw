@@ -432,6 +432,16 @@ export interface JobMeta {
   welfare?: string[];
   /** 面试方式（从岗位标题/描述/卡片文本提取：线上/线下/未识别），用于「面试方式筛选」 */
   interviewMode?: 'online' | 'offline' | 'unknown';
+  /**
+   * 用工类型（本地从 JD 文本识别，见 jobMatch.detectJobEmployment）：
+   * parttime 兼职 / intern 实习 / fulltime 全职 / unknown 未识别。
+   * 兼职优先判定 —— JD 的「工作周期：长期兼职」「结算方式：日结」等均视为兼职岗位。
+   */
+  employmentType?: 'intern' | 'fulltime' | 'parttime' | 'unknown';
+  /** 工作周期原文（BOSS JD「工作周期：长期兼职」等），仅用于展示与匹配说明，不参与打分 */
+  workPeriod?: string;
+  /** 结算方式原文（BOSS JD「结算方式：日结」等），仅用于展示与匹配说明，不参与打分 */
+  settlement?: string;
   /** 招聘方姓名（BOSS 详情页识别，用于投递前核对沟通对象） */
   recruiterName?: string;
   /** 沟通窗口链接（含 conversationId 等 token） */

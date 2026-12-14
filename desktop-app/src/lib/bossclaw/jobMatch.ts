@@ -270,15 +270,99 @@ function jdRequiredDegreeLevel(job: JobMeta): number | null {
   return required > 0 ? required : null;
 }
 
-// ===== 岗位求职类型判定（实习/全职）=====
-type JobEmploymentType = 'intern' | 'fulltime' | 'unknown';
-function jobEmploymentType(job: JobMeta): JobEmploymentType {
-  const text = `${String(job.title || '')} ${String(job.description || '')}`;
+// ===== 岗位用工类型判定（兼职 / 实习 / 全职）=====
+export type JobEmploymentType = 'intern' | 'fulltime' | 'parttime' | 'unknown';
+
+/**
+ * 从 JD 里**模糊**取「用工口径字段」的值（不要求严格「字段名：值」格式）。
+ *
+ * BOSS 详情页通常写成「工作周期：长期兼职」「结算方式：日结」，但真实 JD 的排版很杂：
+ *   · 分隔符五花八门：`工作周期:兼职`、`工作周期｜长期兼职`、`【工作周期】长期兼职`、`工作周期 兼职`；
+ *   · 值可能换行：字段名单独一行，值在下一行；
+ *   · 值可能是组合描述：`长期兼职/短期均可`、`兼职（每周3天）`。
+ * 因此这里按「行内定位字段名 → 剥掉分隔符取本行剩余 → 本行为空则取下一行」取值，
+ * 取到的值只用于「含不含兼职 / 日结」这类**子串**判断，不做精确相等比对。
+ */
+function pickJdFieldValue(text: string, labels: string[]): string {
+  const lines = String(text || '').split(/[\n\r]+/);
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    for (const label of labels) {
+      const at = line.indexOf(label);
+      if (at < 0) continue;
+      const rest = line
+        .slice(at + label.length)
+        .replace(/^[\s:：|｜/、,，】\])）·・\-—]+/, '')
+        .trim();
+      if (rest) return rest.slice(0, 40);
+      // 字段名单独成行 → 值在下一行（跳过空行）
+      for (let j = i + 1; j < lines.length; j += 1) {
+        const next = String(lines[j] || '').trim();
+        if (next) return next.slice(0, 40);
+      }
+    }
+  }
+  return '';
+}
+
+/** 用工口径字段名（BOSS / 智联 / 51Job 常见写法） */
+const WORK_PERIOD_LABELS = ['工作周期', '用工周期', '工作性质', '用工形式', '职位类型', '兼职类型', '工作时段'];
+const SETTLEMENT_LABELS = ['结算方式', '结算周期', '结算'];
+/** 兼职强信号（长期/短期/岗位/非全日制等，无需依赖字段格式） */
+const PARTTIME_STRONG_RE = /长期兼职|短期兼职|兼职岗位|兼职工作|兼职岗|非全日制|小时工|临时工/;
+/** 结算口径里的兼职信号（日结/周结/按单结算 —— 用户口径：这类岗位也算兼职） */
+const SETTLEMENT_PARTTIME_RE = /日结|周结|按单结算|按天结算|按小时结算/;
+/** 明确否定兼职的表述：命中即不判为兼职 */
+const NO_PARTTIME_RE = /不招兼职|不接收兼职|不接受兼职|非兼职|不要兼职|仅招全职|只招全职|须全职/;
+/** 全职信号（用于「正文散落的日结 / 裸兼职」降噪：JD 明写全职时不据此判成兼职） */
+const FULLTIME_WORD_RE = /全职|社招|正式员工|正式岗位/;
+/** 裸「兼职」出现（排除「兼职经验 / 兼职经历 / 兼职过」这类经历描述，避免把全职岗误判为兼职） */
+const BARE_PARTTIME_RE = /兼职(?!经验|经历|过|史)/;
+
+/**
+ * 岗位用工类型识别（本地确定性口径，唯一实现）。
+ *
+ * **兼职优先且模糊匹配**（用户口径：只要「工作周期」里带「兼职」字样就算兼职，不做精确相等）：
+ *   ①「工作周期 / 工作性质 / 用工形式 / 职位类型」等字段值**包含**「兼职」二字即算
+ *      （`长期兼职`、`周末兼职`、`兼职/短期均可`、`兼职（每周3天）` 全部命中）；
+ *   ②「结算方式」字段值包含「兼职」或「日结 / 周结 / 按单结算」即算；
+ *   ③ 正文出现「长期兼职 / 兼职岗位 / 非全日制 / 小时工」等强信号即算；
+ *   ④ 模糊兜底：JD 未出现「全职」字样时，正文出现「兼职」二字也算（排除「不招兼职」等否定表述）。
+ * 实习 / 全职沿用原口径（标题 + 描述文本），仅在非兼职时才判定 —— 兼职岗位的 JD 常顺带提到实习/全职。
+ */
+export function detectJobEmployment(job: JobMeta | null | undefined): {
+  type: JobEmploymentType;
+  workPeriod: string;
+  settlement: string;
+} {
+  const text = `${String(job?.title || '')}\n${String(job?.description || '')}`;
+  const workPeriod = pickJdFieldValue(text, WORK_PERIOD_LABELS);
+  const settlement = pickJdFieldValue(text, SETTLEMENT_LABELS);
+  const fulltimeWord = FULLTIME_WORD_RE.test(text);
+  const parttime =
+    !NO_PARTTIME_RE.test(text) &&
+    (/兼职/.test(workPeriod) ||
+      /兼职/.test(settlement) ||
+      SETTLEMENT_PARTTIME_RE.test(settlement) ||
+      PARTTIME_STRONG_RE.test(text) ||
+      (!fulltimeWord && SETTLEMENT_PARTTIME_RE.test(text)) ||
+      (!fulltimeWord && BARE_PARTTIME_RE.test(text)));
+  if (parttime) return { type: 'parttime', workPeriod, settlement };
   const intern = /实习/.test(text) && !/不招实习|无需实习/.test(text);
-  const fulltime = /全职|社招/.test(text) || /正式员工|正式岗位/.test(text);
-  if (intern && !fulltime) return 'intern';
-  if (fulltime && !intern) return 'fulltime';
-  return 'unknown';
+  if (intern && !fulltimeWord) return { type: 'intern', workPeriod, settlement };
+  if (fulltimeWord && !intern) return { type: 'fulltime', workPeriod, settlement };
+  return { type: 'unknown', workPeriod, settlement };
+}
+
+/** 把识别出的用工类型 / 工作周期 / 结算方式写回岗位对象（展示与 AI 输入共用，避免重复解析） */
+export function withJobEmployment<T extends JobMeta>(job: T): T {
+  const { type, workPeriod, settlement } = detectJobEmployment(job);
+  return {
+    ...job,
+    employmentType: type,
+    ...(workPeriod ? { workPeriod } : {}),
+    ...(settlement ? { settlement } : {}),
+  };
 }
 
 // ===== 目标城市判定 =====
@@ -532,6 +616,10 @@ function buildLocalMatchContext(
 // 新增约束必须追加在数组末尾、不要插到中间——顺序改变会连带改变展示文案。
 function collectHardBlocksFromCtx(ctx: LocalMatchContext): string[] {
   const { job, profile, config } = ctx;
+  // 兼职岗位的硬约束口径（用户口径）：求职城市 / 学历 / 面试方式 / 截止日期这些「偏好类」门槛一律不拦，
+  // 兼职本就跨城、远程、短期，按全职口径卡会把绝大部分兼职岗误杀；非兼职岗位保持完整校验。
+  // 仍然生效的：城市反选（显式黑名单）、公司/招聘方黑名单、猎头、求职类型、外部网申、最低薪资。
+  const isParttime = detectJobEmployment(job).type === 'parttime';
   const rules: Array<() => string | null> = [
     // 1. 城市反选（设置 → 求职偏好）
     () => {
@@ -548,7 +636,9 @@ function collectHardBlocksFromCtx(ctx: LocalMatchContext): string[] {
     // 3. 猎头岗位
     () => (config.excludeHeadhunters && job.isHeadhunter ? '岗位为猎头代招，已按「排除猎头」设置拦截' : null),
     // 4. 目标城市不符（画像硬约束 locations 非空且可判定）
+    //    兼职豁免：兼职/远程兼职常跨城市，不做目标城市校验（城市反选黑名单仍然生效）。
     () => {
+      if (isParttime) return null;
       if (!ctx.targetLocations.length || !isLocationDecidable(job.location)) return null;
       const locText = String(job.location || '');
       const hit = ctx.targetLocations.some((city) => city && locText.includes(city));
@@ -556,16 +646,33 @@ function collectHardBlocksFromCtx(ctx: LocalMatchContext): string[] {
         ? null
         : `岗位地点「${locText.trim()}」不在目标城市（${ctx.targetLocations.slice(0, 4).join('、')}）`;
     },
-    // 5. 求职类型冲突（实习/全职，仅明确信号且冲突才拦）
+    // 5. 求职类型冲突（兼职/实习/全职，仅明确信号且冲突才拦）
+    //    口径（兼职专项）：用户「设置 → 求职类型」是搜索口径的权威来源，画像硬约束只在设置未显式选择时兜底。
+    //    · 用户勾了「兼职」→ JD「工作周期：长期兼职」「结算方式：日结」等兼职岗位一律放行（交 AI 正常评估），
+    //      绝不能被画像默认的「全职」误拦 —— 这是兼职岗位被整批 reject 的根因；
+    //    · 用户明确只要全职/实习（未勾兼职、也未勾「不限」）→ 才拦兼职岗位；
+    //    · 用户勾了兼职时，全职/实习岗位也不据画像默认值反向拦截（混合意向不误杀）。
     () => {
-      const empTypes = normalizeStringList(profile?.hardConstraints?.employmentTypes, 10);
-      const wantIntern = empTypes.some((t) => t === '实习' || t === '校招');
-      const wantFulltime = empTypes.some((t) => t === '全职' || t === '社招');
-      const jobType = jobEmploymentType(job);
-      if (jobType === 'fulltime' && wantIntern && !wantFulltime) {
+      const configTypes = normalizeStringList(config?.employmentTypes, 10);
+      const configExplicit = configTypes.length > 0 && !configTypes.some((t) => /不限|全部|不限制|所有/.test(t));
+      const empTypes = configExplicit ? configTypes : normalizeStringList(profile?.hardConstraints?.employmentTypes, 10);
+      const wants = (re: RegExp) => configTypes.some((t) => re.test(t)) || empTypes.some((t) => re.test(t));
+      const wantParttime = wants(/兼职/);
+      const wantIntern = wants(/实习|校招/);
+      const wantFulltime = wants(/全职|社招/);
+      const employment = detectJobEmployment(job);
+      if (employment.type === 'parttime') {
+        if (wantParttime || !configExplicit) return null;
+        if (!wantFulltime && !wantIntern) return null;
+        const detail = [employment.workPeriod && `工作周期：${employment.workPeriod}`, employment.settlement && `结算方式：${employment.settlement}`]
+          .filter(Boolean)
+          .join('；');
+        return `岗位为兼职${detail ? `（${detail}）` : ''}，与求职类型设置（${empTypes.join('/')}）冲突`;
+      }
+      if (employment.type === 'fulltime' && wantIntern && !wantFulltime && !wantParttime) {
         return '岗位为全职/社招，与画像「仅实习/校招」的求职类型冲突';
       }
-      if (jobType === 'intern' && wantFulltime && !wantIntern) {
+      if (employment.type === 'intern' && wantFulltime && !wantIntern && !wantParttime) {
         return '岗位为实习，与画像「全职」的求职类型冲突';
       }
       return null;
@@ -576,7 +683,10 @@ function collectHardBlocksFromCtx(ctx: LocalMatchContext): string[] {
     //      ① 漏拦——项目/经历行出现「协助博士生调研」→ 画像被判为博士 → 岗位要求硕士也不拦；
     //      ② 误拦——技能/项目行出现「本科及以上优先」→ 大专求职者被判为本科。
     //    学历是用户硬设置，判错任一方向都会让设置失效，故收窄到真正承载学历的字段。
+    //    **兼职豁免（用户口径）**：兼职岗位（工作周期含「兼职」/结算方式日结等）不看学历，
+    //    学历不足不构成拦截；非兼职岗位照常校验。
     () => {
+      if (isParttime) return null;
       if (ctx.requiredDegree == null || ctx.profileDegreeLevel <= 0 || ctx.requiredDegree <= ctx.profileDegreeLevel) return null;
       return `岗位要求学历不低于「${levelName(ctx.requiredDegree)}」，画像学历为「${profile?.hardConstraints?.degree || levelName(ctx.profileDegreeLevel)}」`;
     },
@@ -587,7 +697,9 @@ function collectHardBlocksFromCtx(ctx: LocalMatchContext): string[] {
         : null,
     // 8. 面试方式冲突（设置 → 仅线上/仅线下）
     //    以本地关键字实时判定为准（单一来源），未在说明中明确披露的岗位一律判为「合格」，不据以拦截。
+    //    兼职豁免：兼职岗多为线上/远程或面试方式不披露，不按此拦截。
     () => {
+      if (isParttime) return null;
       const imFilter = config?.interviewModeFilter || 'any';
       if (imFilter === 'any') return null;
       const mode = detectInterviewMode(job);
@@ -624,7 +736,10 @@ function collectHardBlocksFromCtx(ctx: LocalMatchContext): string[] {
     //     只在 JD **显式写了**截止日期时才判定；未写 / 日期不可解析（如「长期有效」「招满即止」）→ 放行，
     //     避免把绝大多数不写截止日期的岗位误拦。截止日当天仍算有效。
     //     ⚠️ 新增硬约束必须追加在数组末尾（matching.ts 取前 2 条生成拦截文案，插中间会改展示）。
+    //     兼职豁免：兼职岗 JD 常写「招满即止 / 长期有效」或干脆不写，且兼职短期招人本就滚动更新，
+    //     过期字段不足以判定失效 → 兼职不按截止日期拦截。
     () => {
+      if (isParttime) return null;
       const enabled = isExpiryFilterEnabled(
         config,
         job.platform,
@@ -787,6 +902,9 @@ function computeSalaryScore(ctx: LocalMatchContext, evidence: string[]): number 
 
 // ===== 学历匹配（正好达标满分；高于要求略降——部分公司会卡「学历过度匹配」；画像学历未知按 30 保守）=====
 function computeEducationScore(ctx: LocalMatchContext): number | null {
+  // 兼职岗位不看学历（用户口径）：返回 null → 该维不计入加权、UI 自动隐藏，避免「大专 × 本科要求」
+  // 这类兼职岗位被学历维持续压分（非兼职岗位口径不变）。
+  if (detectJobEmployment(ctx.job).type === 'parttime') return null;
   if (ctx.requiredDegree != null) {
     return ctx.profileDegreeLevel >= ctx.requiredDegree ? (ctx.profileDegreeLevel === ctx.requiredDegree ? 100 : 88) : 30;
   }
@@ -828,7 +946,7 @@ function computeOverallAndConfidence(ctx: LocalMatchContext, scores: LocalScores
     ctx.directions.length > 0 || ctx.keywords.length > 0, // 方向：画像有方向/搜索词可比对
     ctx.targetLocations.length > 0 && isLocationDecidable(ctx.job.location), // 地点：JD 地点可判定且画像有目标城市
     ctx.jdRange.valid && ctx.expected.valid, // 薪资：JD 薪资与期望薪资都能解析
-    ctx.requiredDegree != null, // 学历：JD 明确要求了学历
+    ctx.requiredDegree != null && detectJobEmployment(ctx.job).type !== 'parttime', // 学历：JD 明确要求且非兼职（兼职不看学历）
   ].filter(Boolean).length;
   const confidence = Math.max(0.15, Math.round((informed / WEIGHTS.length) * 100) / 100);
   return { overall, confidence };
@@ -863,6 +981,18 @@ export function computeLocalMatch(
   const location = computeLocationScore(ctx, evidence);
   const salary = computeSalaryScore(ctx, evidence);
   const education = computeEducationScore(ctx);
+  // 用工类型（兼职/实习/全职）：兼职信号（工作周期：长期兼职 / 结算方式：日结）写进可解释证据，
+  // 让「兼职岗位被当成普通岗位打分」「被求职类型误拦」两类问题在卡片上直接可见。
+  const employment = detectJobEmployment(job);
+  if (employment.type === 'parttime') {
+    const detail = [
+      employment.workPeriod ? `工作周期：${employment.workPeriod}` : '',
+      employment.settlement ? `结算方式：${employment.settlement}` : '',
+    ]
+      .filter(Boolean)
+      .join('；');
+    evidence.push(`用工类型：兼职${detail ? `（${detail}）` : ''}`);
+  }
   const { overall, confidence } = computeOverallAndConfidence(ctx, { skill, direction, location, salary, education });
 
   // ---- 经验匹配：本地不计算（见文件上方「经验：本地不再计算」口径）----

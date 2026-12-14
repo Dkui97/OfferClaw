@@ -10,7 +10,7 @@ import {
 import { cachedCallModel, callModel } from './llm';
 import { reloadSkills, skillInstructionsFor } from './skills';
 import { buildAnalyzeSystemPrompt, DEFAULT_ANALYZE_GREETING_INSTRUCTIONS, DEFAULT_JOB_ANALYSIS_INSTRUCTIONS } from './prompts';
-import { computeLocalMatch, enhancedLocalScore, parseExpectedSalary, parseSalaryRange, cleanGapList, AI_DIM_WEIGHTS, type LocalMatchResult, type AIDimKey } from './jobMatch';
+import { computeLocalMatch, enhancedLocalScore, parseExpectedSalary, parseSalaryRange, cleanGapList, detectJobEmployment, AI_DIM_WEIGHTS, type LocalMatchResult, type AIDimKey } from './jobMatch';
 import { decodeSalaryDigits } from './jobDisplay';
 import { detectWorkSchedule } from './workSchedule';
 import { collectMismatchedSalaryMentions, stripMismatchedSalarySentences } from './salaryCalibration';
@@ -192,6 +192,10 @@ export function resolveQueueMinScore(config?: { minQueueScore?: number } | null)
 // 剥离 hrActive / cardText / chatUrl 等字段——招聘方在线状态只用于展示与用户设置的活跃度过滤，
 // 绝不能成为 AI 的推荐理由；cardText 整页文本里的「在线/刚刚活跃」字样同样会误导 AI。
 function aiJobView(job: JobMeta): Record<string, unknown> {
+  // 用工类型由本地确定性识别后一并交给 AI（不依赖采集侧是否已写回 JobMeta）：
+  // 兼职岗位的「工作周期：长期兼职」「结算方式：日结」必须在结构化字段里出现，
+  // 否则 AI 只能从长 JD 里"猜"，容易把兼职岗位按全职口径判成求职类型冲突。
+  const employment = detectJobEmployment(job);
   return {
     title: job.title,
     company: job.company,
@@ -199,7 +203,43 @@ function aiJobView(job: JobMeta): Record<string, unknown> {
     location: job.location,
     description: job.description,
     jobId: job.jobId,
+    employmentType: employment.type === 'unknown' ? undefined : employment.type,
+    workPeriod: employment.workPeriod || undefined,
+    settlement: employment.settlement || undefined,
   };
+}
+
+const EMPLOYMENT_TYPE_LABEL: Record<string, string> = {
+  parttime: '兼职',
+  intern: '实习',
+  fulltime: '全职',
+  unknown: '未识别',
+};
+
+/**
+ * 组装「求职类型口径」段落（紧跟岗位数据之后，保持 system + 画像 + 简历 前缀恒定）。
+ *
+ * 权威顺序：设置页 `config.employmentTypes`（用户显式选择的搜索/投递口径）> 画像 hardConstraints（简历推断默认值）。
+ * 兼职判定口径（用户明确要求）：JD 的「工作周期：长期兼职」「结算方式：日结」等一律视为兼职岗位；
+ * 用户勾了兼职时，这类岗位与求职类型相符，AI 不得据画像默认的「全职」判成硬门槛冲突。
+ */
+function buildEmploymentPreferenceSection(job: JobMeta, profile: Profile | null, config: AppConfig): string {
+  const isNoFilter = (t: string) => /不限|全部|不限制|所有/.test(t);
+  const configTypes = normalizeStringList(config?.employmentTypes, 10).filter((t) => t && !isNoFilter(t));
+  const profileTypes = normalizeStringList(profile?.hardConstraints?.employmentTypes, 10).filter((t) => t && !isNoFilter(t));
+  const userTypes = configTypes.length ? configTypes : profileTypes;
+  const employment = detectJobEmployment(job);
+  const detail = [
+    employment.workPeriod ? `工作周期：${employment.workPeriod}` : '',
+    employment.settlement ? `结算方式：${employment.settlement}` : '',
+  ]
+    .filter(Boolean)
+    .join('；');
+  return `\n<<<求职类型口径（用户设置优先于画像默认值，确定性事实）>>>
+用户求职类型设置：${userTypes.length ? userTypes.join('、') : '不限'}
+该岗位用工类型：${EMPLOYMENT_TYPE_LABEL[employment.type] || '未识别'}${detail ? `（${detail}）` : ''}
+判定规则：① 用户设置含「兼职」时，JD 出现「工作周期：长期兼职」「结算方式：日结」等即视为兼职岗位，与求职类型相符，**不得**判为求职类型冲突或不推荐；② 用户设置含「不限」或未设置时，求职类型不作拦截；③ 只有用户设置明确排除某类型（如只要全职）而岗位明确为该类型时，才可判求职类型冲突并写入 hardBlocks；④ **该岗位为兼职时，偏好类门槛全部不作硬门槛**：学历（含「本科及以上」vs 大专）、经验年限（含「必须具备 N 年 XX 行业经验」）、行业背景、求职城市/地点、面试方式（线上/线下）、JD 截止日期 —— 一律不得写入 hardBlocks、不得据此判不推荐，education 维可给中性分或省略；只有真实风险（收费/培训贷/押金/诈骗）与机制类（外部网申/黑名单）才可拦截。非兼职岗位照常完整校验。
+<<<求职类型口径结束>>>`;
 }
 
 // 不可信输入分隔标记：岗位数据来自招聘网站，可能含 prompt injection 指令。
@@ -484,6 +524,10 @@ export async function analyzeJob(
     evidence: local.evidence.slice(0, 5),
     gaps: local.gaps.slice(0, 5),
   })}\n<<<本地校准信息结束>>>`;
+  // 求职类型口径（兼职专项）：画像里的 employmentTypes 是简历推断出的默认值（非在校生默认「全职」），
+  // 用户「设置 → 求职类型」才是搜索/投递口径的权威来源。必须显式告诉 AI，否则兼职岗位
+  // （JD 写「工作周期：长期兼职」「结算方式：日结」）会被画像默认值误判成求职类型硬门槛不满足 → 整批 reject。
+  const employmentPrefSection = buildEmploymentPreferenceSection(job, profile, config);
   // AI 优先：真实模型分析（含打招呼语）。AI 不可用（未配置密钥 / 网络失败 / 返回不可解析）时，
   // 直接回退本地确定性分析并返回（scoreSource='local'），保证任务卡片永远有可展示的评分/匹配点/缺口。
   // 展示内容以 AI 为准，仅 AI 不可用时才用本地兜底。
@@ -504,7 +548,7 @@ export async function analyzeJob(
           role: 'user',
           content: `职业画像：${parts.profileJson}
 简历：${parts.resume}
-${untrustedJobSection(parts.jobJson)}${localAnchorSection}`,
+${untrustedJobSection(parts.jobJson)}${employmentPrefSection}${localAnchorSection}`,
         },
       ],
       model,
@@ -553,6 +597,24 @@ ${untrustedJobSection(parts.jobJson)}${localAnchorSection}`,
     return result as JobAnalysis;
   }
   // ---- 本地确定性结果与 AI 结果融合 ----
+  // ---- 兼职岗位：偏好类硬门槛全部豁免（用户口径）----
+  // 兼职（JD「工作周期：长期兼职」/「结算方式：日结」等）不判 **学历 / 经验年限 / 行业背景 /
+  // 求职城市 / 面试方式 / JD 截止日期** —— 兼职本就跨城、远程、短期滚动招人，按全职口径卡会把
+  // 绝大部分兼职岗误杀；非兼职岗位保持完整校验（见 jobMatch 硬约束 4/6/8/10）。
+  // 本地豁免之外，还必须清掉 AI 自己写出的同类硬拦截与学历维分：否则 AI 一句「岗位要求本科、简历大专」
+  // 就会在合并 hardBlocks 后把兼职岗强制压成 unfit（封顶 35），本地豁免形同虚设。
+  // 保留的 AI 拦截：安全类（收费 / 培训贷 / 押金 / 诈骗）与机制类（外部网申 / 黑名单），仍然生效。
+  const employmentType = detectJobEmployment(job).type;
+  if (employmentType === 'parttime') {
+    const PREFERENCE_BLOCK_RE =
+      /学历|学位|本科|大专|专科|硕士|博士|经验|年限|行业|背景|城市|地点|地区|驻场|出差|外派|面试|截止|到期|过期|求职类型|远程/;
+    if (Array.isArray(result.hardBlocks)) {
+      result.hardBlocks = result.hardBlocks.filter((b: unknown) => !PREFERENCE_BLOCK_RE.test(String(b ?? '')));
+    }
+    if (result.dimensionScores && typeof result.dimensionScores === 'object') {
+      delete (result.dimensionScores as Record<string, unknown>).education;
+    }
+  }
   // 1. 本地硬约束并入（去重）：AI 可能遗漏的确定性拦截（黑名单/地点排除/求职类型/学历经验/外部网申/面试方式）
   const aiBlocks = Array.isArray(result.hardBlocks) ? result.hardBlocks.map((b: unknown) => String(b)) : [];
   const mergedBlocks = [...new Set([...aiBlocks, ...local.hardBlocks])];
