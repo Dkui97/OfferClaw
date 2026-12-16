@@ -42,50 +42,100 @@
 //   - 目标样本的 Sec-CH-UA **不含 Google Chrome 品牌**（仅 grease + Chromium）。
 //     早先版本凭推断补 Google Chrome 是错的 —— 该样本才是平台接受的形态。
 //
-// ⚠️ **升级内核时必须同步下面两个字段**（uaChromeVersion / brands）：
-//   它们必须等于**当前内核的真实形态**，否则就是"伪造版本"，会与原生 navigator.userAgentData 矛盾。
-//   实测参考：Electron 31 = Chromium 126 → grease `Not/A)Brand/8`；Electron 42 = Chromium 148 → `Not/A)Brand/99`。
-//   grease 品牌名与版本号**随 Chromium 主版本轮换**，不能跨版本复用；resolveProfile() 会在启动时自检并告警。
-const DEFAULT_PROFILE = {
-  uaChromeVersion: '148.0.7778.280',   // = Electron 42 内核（Chromium 148）
-  brands: [
-    { brand: 'Not/A)Brand', version: '99', full: '99.0.0.0' },          // grease，随主版本轮换
-    { brand: 'Chromium', version: '148', full: '148.0.7778.280' },
-  ],
-  secChUaMobile: '?0',
-  secChUaPlatform: '"Windows"',
-  acceptLanguage: 'zh-CN,zh;q=0.9',
-  languages: ['zh-CN', 'zh'],
-};
+// ===== 画像由**运行期内核**推导，不写死版本 =====
+// 教训（2026-12 实测事故）：旧实现把目标版本写死为 148.0.7778.280，而机器上 node_modules 里
+// 实际是 Electron 31.7.7（Chromium 126）—— UA / Sec-CH-UA 声称 Chrome 148，JS 能力与 TLS 指纹
+// 却是 126，是服务端一眼可见的自相矛盾（直接落「环境异常」档）。根因不是「忘了同步」，
+// 而是「画像声明」和「实际安装」本来就是两个能各自漂移的事实；靠注释提醒人同步必然再漏。
+// 现在改为：画像从 process.versions.chrome 推导，漂移在结构上不可能发生。
+//   ① uaChromeVersion / Chromium 品牌 = 内核真实完整版本；
+//   ② grease（Not/A)Brand）随主版本轮换、无法推导 → 查表（实测值），未登记主版本用保守值并告警；
+//   ③ 任何覆盖（BOSSCLAW_UA_VERSION / BOSSCLAW_PROFILE_JSON）只要与内核**主版本不同**就忽略，
+//      除非显式 BOSSCLAW_UA_FORCE=1（仅供对照实验，正常使用不要开）。
+// 实测 grease 参考：Chromium 126 → `Not/A)Brand/8`；Chromium 148 → `Not/A)Brand/99`。
+const GREASE_BY_MAJOR = { 126: '8', 148: '99' };
+/** 未登记主版本的 grease 保守值（宁可旧值，也不要凭猜给新值） */
+const GREASE_FALLBACK = '8';
+/** 纯 Node 环境（离线回归）没有 process.versions.chrome 时的兜底版本 */
+const CHROME_FALLBACK = '148.0.7778.280';
 
-/** 解析生效画像（默认值 ← BOSSCLAW_UA_VERSION ← BOSSCLAW_PROFILE_JSON） */
+/** 取内核真实 Chromium 版本；非四段版本号或缺失时用兜底值 */
+function runtimeChromeVersion() {
+  const v = String((process.versions && process.versions.chrome) || '').trim();
+  return /^\d+(\.\d+){3}$/.test(v) ? v : CHROME_FALLBACK;
+}
+
+/** 主版本号（'148.0.7778.280' → '148'）；解析失败返回空串 */
+function chromeMajorOf(version) {
+  const m = String(version || '').match(/^(\d+)/);
+  return m ? m[1] : '';
+}
+
+/** 按完整版本号重写画像里的版本字段（UA + brands 必须同源，绝不能只改一处） */
+function applyChromeVersion(p, fullVersion) {
+  const full = String(fullVersion || '').trim();
+  const major = chromeMajorOf(full) || CHROME_FALLBACK.split('.')[0];
+  const grease = GREASE_BY_MAJOR[major] || GREASE_FALLBACK;
+  if (!GREASE_BY_MAJOR[major]) {
+    console.warn('[stealth] grease 未登记 Chromium ' + major + ' → 暂用保守值 ' + GREASE_FALLBACK +
+      '；请抓包实测后补 GREASE_BY_MAJOR（不能跨主版本复用）');
+  }
+  p.uaChromeVersion = full;
+  p.brands = [
+    { brand: 'Not/A)Brand', version: grease, full: grease + '.0.0.0' },   // grease，随主版本轮换
+    { brand: 'Chromium', version: major, full },
+  ];
+  return p;
+}
+
+/** 内核真实形态的画像（默认值 = 运行时真值，不是常量表） */
+function runtimeProfile() {
+  const p = {
+    uaChromeVersion: runtimeChromeVersion(),
+    brands: [],
+    secChUaMobile: '?0',
+    secChUaPlatform: '"Windows"',
+    acceptLanguage: 'zh-CN,zh;q=0.9',
+    languages: ['zh-CN', 'zh'],
+  };
+  return applyChromeVersion(p, p.uaChromeVersion);
+}
+
+/** 导出用快照：本进程内核的真实形态（require 时确定） */
+const DEFAULT_PROFILE = runtimeProfile();
+
+/**
+ * 解析生效画像（内核真值 ← BOSSCLAW_UA_VERSION ← BOSSCLAW_PROFILE_JSON）。
+ * 三条覆盖路径最终都过同一道守卫：主版本必须等于内核，否则回落内核真值并报错。
+ */
 function resolveProfile() {
-  const p = JSON.parse(JSON.stringify(DEFAULT_PROFILE));
-  const ver = String(process.env.BOSSCLAW_UA_VERSION || '').trim();
-  if (ver) {
-    const major = ver.split('.')[0];
-    p.uaChromeVersion = ver;
-    p.brands = p.brands.map((b) => (/Chromium/i.test(b.brand)
-      ? { brand: b.brand, version: major, full: ver }
-      : b));
+  const kernel = runtimeChromeVersion();
+  const kernelMajor = chromeMajorOf(kernel);
+  const force = /^(1|true|yes)$/i.test(String(process.env.BOSSCLAW_UA_FORCE || '').trim());
+  const p = runtimeProfile();
+
+  const override = String(process.env.BOSSCLAW_UA_VERSION || '').trim();
+  if (override) {
+    if (force || chromeMajorOf(override) === kernelMajor) {
+      applyChromeVersion(p, override);
+    } else {
+      console.error('[stealth] 忽略 BOSSCLAW_UA_VERSION=' + override + '：与内核 Chromium ' + kernelMajor +
+        ' 主版本不同，声明不同版本=伪造指纹（确需对照实验请置 BOSSCLAW_UA_FORCE=1）');
+    }
   }
   if (process.env.BOSSCLAW_PROFILE_JSON) {
     try { Object.assign(p, JSON.parse(process.env.BOSSCLAW_PROFILE_JSON)); } catch (e) { /* 忽略非法 JSON */ }
   }
-  // 自检：profile 版本必须与内核一致，否则即"伪造版本"（见文件头注释）。
-  // 升级内核后若忘了同步 TARGET_PROFILE，这里立刻告警，避免 UA/UA-CH 悄悄与内核真实值不符。
-  try {
-    const kernelVer = String(process.versions.chrome || '');
-    const profileVer = String(p.uaChromeVersion || '');
-    if (kernelVer && profileVer) {
-      const km = kernelVer.split('.').slice(0, 2).join('.');
-      const pm = profileVer.split('.').slice(0, 2).join('.');
-      if (km !== pm) {
-        console.warn('[stealth] PROFILE-VERSION-MISMATCH profile=' + profileVer + ' kernel=' + kernelVer +
-          ' —— 升级内核后未同步 TARGET_PROFILE.uaChromeVersion / brands，UA 与 UA-CH 将与内核真实值不一致');
-      }
-    }
-  } catch (e) { /* 自检失败不影响主流程 */ }
+
+  // 最终守卫：无论版本从哪条路径进来，主版本与内核不一致就回落（brands 同时归一，防止只改一处）
+  const declared = String(p.uaChromeVersion || '');
+  if (!force && chromeMajorOf(declared) !== kernelMajor) {
+    console.error('[stealth] PROFILE-VERSION-MISMATCH profile=' + (declared || '(空)') + ' kernel=' + kernel +
+      ' —— 与内核主版本不一致，已回落到内核真值（伪造版本会与原生 userAgentData 矛盾）');
+    applyChromeVersion(p, kernel);
+  } else {
+    applyChromeVersion(p, declared || kernel);
+  }
   return p;
 }
 
@@ -661,6 +711,9 @@ module.exports = {
   PATCH_KEYS,
   DEFAULT_OFF,
   DEFAULT_PROFILE,
+  // 内核真值画像 / 内核版本：供主进程日志与离线回归断言（禁止在别处另写一份版本表）
+  runtimeProfile,
+  runtimeChromeVersion,
   STEALTH_VERSION,
   STEALTH_MARK,
   PROBE_VERSION,

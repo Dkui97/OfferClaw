@@ -3427,6 +3427,15 @@ html[data-theme='dark'] .job-fit-tag {
   background: var(--accent-soft);
 }
 
+/* 执行任务列表批量操作条：全选 / 已选计数 / 批量删除 */
+.task-bulk-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
 /* 执行任务列表右侧操作区：状态标签 + 开始/继续 + 删除（等宽紧凑、不换行） */
 .task-row-actions {
   display: flex;

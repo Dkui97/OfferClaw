@@ -13,6 +13,7 @@
 //   首次投递验收暂停、风控命中暂停、定时任务完成；不要把每一次投递成功都弹一遍（那是骚扰）。
 
 import { useSettingsStore } from '@/store/useSettingsStore';
+import { notifyBodyFor, notifyTitleFor, type RiskAlert } from './bossclaw/riskAlert';
 
 /** 当前是否允许发通知（设置页开关，默认开） */
 export function systemNotifyEnabled(): boolean {
@@ -28,6 +29,30 @@ export function notifySystem(title: string, body: string, clickAction?: { kind: 
   try {
     // 主进程返回值（ok / skipped）只用于排查，不影响调用方逻辑
     void api.notify({ title, body, clickAction }).catch(() => {});
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 原生系统弹窗（Windows 对话框）：用于采集等流程里需要人立刻处理的错误/登录/验证提醒。
+ *  与系统通知共用 systemNotify 开关；环境不支持/失败时静默降级，不抛错、不阻断业务。 */
+export function showSystemDialog(
+  title: string,
+  message: string,
+  detail?: string,
+  opts?: { type?: 'warning' | 'error' },
+): boolean {
+  if (!systemNotifyEnabled()) return false;
+  const api = typeof window !== 'undefined' ? window.electron : undefined;
+  if (!api?.systemDialog) return false;
+  try {
+    void api.systemDialog({
+      title,
+      message,
+      detail,
+      type: opts?.type || 'warning',
+    }).catch(() => {});
     return true;
   } catch {
     return false;
@@ -50,6 +75,14 @@ export function notifyRiskPaused(code: string | number, detail?: string): void {
     `已自动停止投递（风控 ${code}）`,
     (tail ? tail + '\n' : '') + '这是平台侧的账号或行为校验，请手动处理后再继续；应用不会尝试绕过。'
   );
+}
+
+/**
+ * 风控命中（统一入口，含采集 / 自动沟通 / 隐身引擎）—— 通知标题带风控码与「下一步」。
+ * 与界面弹框（components/RiskAlertModal）共用 riskAlert.ts 的同一份文案，避免「通知说的和界面说的不一致」。
+ */
+export function notifyRiskAlert(alert: RiskAlert, clickAction?: { kind: string; conversation?: string }): void {
+  notifySystem(notifyTitleFor(alert), notifyBodyFor(alert), clickAction);
 }
 
 /** 定时任务触发 / 完成 —— 结果在窗口里，用户此刻可能不在界面上 */

@@ -52,6 +52,14 @@ const SUITES = [
   'activity-window-regression.mjs',
   'cooldown-regression.mjs',
   'delivery-throttle-regression.mjs',
+  // 风控提示（弹框 / 系统通知文案）：说错方向会把 1 天封禁推成 3 天，必须断言
+  'risk-alert-regression.mjs',
+  // 采集目标页比对：太松 = 读到上一组合（ERR_ABORTED 成片），太紧 = 正常页白等到超时
+  'collect-target-regression.mjs',
+  // 采集节奏：由「每分钟动作预算」反推每卡间隔，方向写反就是「越保护越快」
+  'collect-policy-regression.mjs',
+  // 浏览器画像版本自洽：UA/UA-CH 声称 148 而内核是 126 = 伪造指纹（本次封禁根因）
+  'stealth-profile-regression.mjs',
   'score-regression.mjs',
   'mock-interview-score-regression.mjs',
   'mock-interview-report-regression.mjs',

@@ -82,16 +82,20 @@ export const DEFAULT_CONFIG: AppConfig = {
   // 搜索采集自动下拉加载更多岗位（默认开启，解决「收集太少」问题）
   listAutoScroll: true,
   listScrollRounds: 12,
-  // 可视化采集节奏（可调，越大越慢越像人工）
-  collectSpeedMs: 1500,
+  // 可视化采集节奏（可调，越大越慢越像人工）。
+  // 旧默认 1500ms ≈ 40 岗位/分钟（含每个岗位的详情请求），远高于 safety.ts 自定的 8 次/分钟
+  // 与平台约 30 次/分钟的阈值，是账号被限速 → 验证 → 封禁的主要贡献项。
+  // 实际生效值还会被「每分钟动作预算」抬高（collectPolicy.ts::effectiveCollectGapMs），此处只给基线。
+  collectSpeedMs: 6000,
   // 搜索页加载等待上限：BOSS 搜索页含骨架屏/重定向/无限列表首屏，给足 30s 再判定超时（旧值 8s 常整组跳过）
   collectPageTimeoutMs: 30000,
   collectResumeIndex: 0,
   // 无关键字采集（随机岗位推荐）：默认关闭。开启后采集 URL 只去掉 query（关键词），
   // 保留城市 / 求职类型 / 经验 / 学历 / 薪资 / 公司规模等用户设置，由平台按账号内的求职意向返回推荐岗位。
   collectWithoutKeyword: false,
-  // 单次采集兜底上限（对齐 job-claw-main discoveryLimit:0 默认不限；本机 1000 兜底防失控）
-  maxJobsPerRun: 1000,
+  // 单次采集岗位上限：旧值 1000 意味着单批可打上千次详情请求（一上午就足以触发限速）。
+  // 老配置里的 1000 也会被 collectPolicy.ts::effectiveCollectMaxJobs 夹到硬上限 120。
+  maxJobsPerRun: 40,
   // 防封号默认值（对齐 SAFETY_LIMITS，用户可调低；maxDailySent 顶层字段见上方说明，实际按平台适配）
   maxActionsPerMinute: 6,
   autoCooldownMinutes: 30,

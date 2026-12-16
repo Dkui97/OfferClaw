@@ -58,6 +58,8 @@ interface ElectronBridgeApi {
     /** 点击通知后回传给渲染层的动作（主进程原样转发，业务语义由渲染层解释） */
     clickAction?: { kind: string; conversation?: string };
   }) => Promise<{ ok: boolean; skipped?: string; error?: string }>;
+  /** 原生系统弹窗（采集/投递出错需人工处理时提醒） */
+  systemDialog?: (payload: { title?: string; message?: string; detail?: string; type?: 'warning' | 'error' }) => Promise<{ ok: boolean; skipped?: string; error?: string }>;
   setTrayPrefs?: (prefs: { closeToTray?: boolean; notify?: boolean }) => void;
   /** 订阅「通知被点击后回传的动作」，返回取消订阅函数 */
   onNotifyAction?: (callback: (action: { kind?: string; conversation?: string }) => void) => () => void;

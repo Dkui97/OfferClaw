@@ -108,6 +108,9 @@ export interface WebviewApi {
   loadURL: (url: string) => void;
   /** 关闭指定标签（main 标签不会真正删除，仅清空重置；detail 标签完整移除并 webview.remove()） */
   closeTab: (id?: string) => void;
+  /** 激活（切换到）指定标签。风控弹框的「去完成验证」用它把用户送到被拦的那一页。
+   *  隐身引擎（CloakView）通道暂未实现 → 可选，调用方需判空。 */
+  activateTab?: (id: string) => void;
   /** 在新标签打开 URL（默认 kind=detail，自动关闭；返回新 tabId） */
   openInNewTab: (url?: string, title?: string, kind?: 'main' | 'detail') => string;
   openEngineTab: () => string;
@@ -161,7 +164,7 @@ interface Props {
   onJobExtracted?: (job: any) => void;
   onApplyStage?: (stage: string, data: any, tabId?: string) => void;
   /** 导航到风控/验证重定向页（403.html?code=32 / verify-slider / security-check）时上报 */
-  onRiskRedirect?: (data: { url: string; code: number | null; message: string }) => void;
+  onRiskRedirect?: (data: { url: string; code: number | null; message: string; tabId?: string }) => void;
   onLoginState?: (data: any) => void;
   onCollectProgress?: (data: any) => void;
   onCollectDone?: (data: any) => void;
@@ -628,7 +631,9 @@ function BrowserViewImpl({ defaultPlatform = 'boss', onNavigate, onJoinTask, onJ
       const risk = classifyRiskUrl(url);
       if (!risk || lastRiskUrlRef.current === url) return;
       lastRiskUrlRef.current = url;
-      callbacksRef.current.onRiskRedirect?.({ url, code: risk.code ?? null, message: risk.message });
+      // tabId 必须一起上报：风控弹框的「去完成验证」要把用户切到**被拦的那一页**，
+      // 否则用户只能自己在多标签里找（滑验证的窗口期很短，找的这段时间就足以升级封禁）。
+      callbacksRef.current.onRiskRedirect?.({ url, code: risk.code ?? null, message: risk.message, tabId });
     };
 
     el.addEventListener('did-navigate', (event: any) => {
@@ -1044,6 +1049,7 @@ function BrowserViewImpl({ defaultPlatform = 'boss', onNavigate, onJoinTask, onJ
       send,
       loadURL,
       closeTab: closeTabById,
+      activateTab,
       openInNewTab,
       openEngineTab,
       loadURLInTab,

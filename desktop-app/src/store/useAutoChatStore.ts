@@ -27,6 +27,7 @@ import { rerankPending } from '@/lib/bossclaw/priority';
 import { platformEnabled, platformLabel, platformPriority, platformSupports } from '@/lib/bossclaw/platforms';
 import { claimDelivery, isDeliveryClaimed, releaseDelivery } from '@/lib/bossclaw/deliveryLock';
 import { hrReplyConvKey, notifyHrReply } from '@/lib/notify';
+import { publishRisk } from '@/lib/bossclaw/riskBus';
 import { nextStageOnInterview } from '@/lib/bossclaw/progressStage';
 import type { PendingItem, ImageResume, JobPlatform, ProgressStage } from '@/lib/bossclaw/types';
 
@@ -514,6 +515,8 @@ async function chatJob(item: PendingItem, run: EngineRun): Promise<ChatJobOutcom
         errorDetail: '安全规则红线：遇到风控或人机验证必须停止，请在浏览器中人工核验后再重试。',
       });
       addLog('error', `自动沟通命中风控码 ${code}：${msg}`);
+      // 自动沟通在后台跑：只写日志用户看不到（窗口可能在托盘里）→ 走风控总线弹框 + 系统通知
+      publishRisk({ code, message: msg, cooldownMs: pausedRemainMs(), source: 'auto-chat' });
       return 'stop';
     }
     if (isCamoufoxEnvCode(code)) {
@@ -526,6 +529,8 @@ async function chatJob(item: PendingItem, run: EngineRun): Promise<ChatJobOutcom
         msg: `环境异常 [Code ${code}]：${msg}。请先完成扫码登录。`,
         errorDetail: msg,
       });
+      // 环境异常同样要让人看见（否则用户会以为「程序卡了」而反复重启 → 频次更高）
+      publishRisk({ code, message: `自动沟通命中环境异常：${msg}`, cooldownMs: 0, source: 'auto-chat' });
       return 'stop';
     }
     updatePending(item.id, { status: 'failed', error: msg, retryable: true });
@@ -593,6 +598,16 @@ function matchPendingForConversation(conv: ChatWatchConversation, pending: Pendi
   return null;
 }
 
+/**
+ * 当前冷却剩余（毫秒）。
+ * 风控提示需要「还要等多久」，而 pausedUntil 是**绝对时间**且走了单调合并（nextCooldownUntil），
+ * 这里统一换算成剩余量，避免各处自己减、把「已被更长冷却覆盖」的情况算短。
+ */
+function pausedRemainMs(): number {
+  const until = Number(useSettingsStore.getState().config.pausedUntil) || 0;
+  return Math.max(0, until - Date.now());
+}
+
 /** 风控/环境码统一处置：命中即停止监听（冷却 / 交人工），绝不重试（AGENTS.md 红线） */
 function handleWatchStopCode(
   run: WatchRun,
@@ -612,6 +627,8 @@ function handleWatchStopCode(
       errorDetail: '安全规则红线：遇到风控或人机验证必须停止，请在浏览器中人工核验后再重试。',
     });
     addLog('error', `跟聊监听命中风控码 ${code}，已停止`);
+    // 跟聊监听是常驻后台任务：提示必须能穿透到用户面前，否则「号被拦了」永远没人知道
+    publishRisk({ code, message: `跟聊监听命中风控：${message}`, cooldownMs: pausedRemainMs(), source: 'watch' });
     run.cancelRequested = true;
     return true;
   }
@@ -620,6 +637,7 @@ function handleWatchStopCode(
       level: 'error', stage: 'risk', jobTitle, company,
       msg: `环境异常 [Code ${code}]：${message}。请先完成扫码登录。`,
     });
+    publishRisk({ code, message: `跟聊监听命中环境异常：${message}`, cooldownMs: 0, source: 'watch' });
     run.cancelRequested = true;
     return true;
   }

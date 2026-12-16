@@ -262,6 +262,8 @@ cd desktop-app
 npm install           # 安装依赖（含 Electron 二进制）
 npm run dev           # Vite dev server（http://localhost:5173）
 npm run dev:electron  # 构建 renderer 并以 Electron 打开
+
+d:\Dkui\project\Boss-Claw\start-bossclaw.cmd --dev --visible    # 热更新开发模式
 ```
 
 > 国内网络：`npm install` 失败时加 `--registry=https://registry.npmmirror.com`；Electron 二进制下载失败时执行 `set ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/ && node node_modules/electron/install.js`。根目录 `start-bossclaw.cmd` 可一键启动：默认直接运行 `dist/`（检测到源码改动会先重建），`--dev` 走 dev server，`--visible` 保留控制台，`--no-agent` 不开启控制桥。

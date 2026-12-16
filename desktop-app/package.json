@@ -36,6 +36,8 @@
     "test:settings-provider": "node scripts/settings-provider-regression.mjs",
     "test:llm-params": "node scripts/llm-params-regression.mjs",
     "test:notify-reply": "node scripts/notify-reply-regression.mjs",
+    "test:risk": "node scripts/risk-alert-regression.mjs && node scripts/collect-target-regression.mjs && node scripts/collect-policy-regression.mjs",
+    "test:stealth": "node scripts/stealth-profile-regression.mjs",
     "test:company-biz": "node scripts/company-biz-regression.mjs",
     "test:company-dd": "node scripts/company-due-diligence-regression.mjs",
     "test:mock-interview": "node scripts/mock-interview-score-regression.mjs",

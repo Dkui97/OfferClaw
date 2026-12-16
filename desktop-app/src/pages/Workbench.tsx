@@ -19,8 +19,15 @@ import { useRuntimeLogsStore, type LogLevel } from '@/store/useRuntimeLogsStore'
 import { useSettingsStore } from '@/store/useSettingsStore';
 import { useAppStore } from '@/store/useAppStore';
 import { useScheduleStore } from '@/store/useScheduleStore';
-import { notifyRiskPaused, notifyValidationPaused } from '@/lib/notify';
+import { notifyRiskAlert, notifyValidationPaused, showSystemDialog } from '@/lib/notify';
+import { buildRiskAlert, type RiskAlert } from '@/lib/bossclaw/riskAlert';
+import {
+  effectiveCollectGapMs, effectiveCollectMaxJobs,
+} from '@/lib/bossclaw/collectPolicy';
+import { sameCollectTarget, sameCollectPath } from '@/lib/bossclaw/collectTarget';
+import { publishRisk, subscribeRisk } from '@/lib/bossclaw/riskBus';
 import BrowserView, { WebviewApi } from '@/components/BrowserView';
+import RiskAlertModal from '@/components/RiskAlertModal';
 import GreetingEditor from '@/components/GreetingEditor';
 import PlatformChip from '@/components/PlatformChip';
 import CompanyBizPanel from '@/components/CompanyBizPanel';
@@ -64,11 +71,81 @@ import { isWithinActiveWindow, nextActiveStartMs, formatActiveWindow, batchRestD
 import { resolveCityCode, loadBossCityCodes } from '@/lib/bossclaw/searchUrl';
 import { camoufoxSearch, camoufoxSend, camoufoxStatus, isCamoufoxStopCode, isCamoufoxEnvCode, type CamoufoxJob } from '@/lib/bossclaw/camoufox';
 import { claimDelivery, isDeliveryClaimed, releaseDelivery } from '@/lib/bossclaw/deliveryLock';
-import type { JobMeta, PendingItem, TaskRun, TaskStage } from '@/lib/bossclaw/types';
+import type { AppConfig, DirectionPlan, JobMeta, PendingItem, TaskRun, TaskStage } from '@/lib/bossclaw/types';
+import { selectedDirectionItems } from '@/lib/bossclaw/directions';
 import { useAutoChatStore } from '@/store/useAutoChatStore';
 import { createAnalysisQueue, type AnalysisQueueStats } from '@/lib/bossclaw/analysisQueue';
 
 const { Text } = Typography;
+
+// 全量采集开头的队列构成日志：方向 × 关键词 × 城市 × 求职类型 → 去重后组合数（方便一眼核对“为什么是这个数量”）
+function formatCollectQueueSummary(
+  platform: JobPlatform,
+  directionPlan: DirectionPlan | null,
+  config: AppConfig,
+  queueLength: number,
+): string {
+  const locations = config.targetLocations?.filter(Boolean).length ? config.targetLocations.filter(Boolean) : ['全国'];
+  const employmentTypes = config.employmentTypes?.filter(Boolean).length ? config.employmentTypes.filter(Boolean) : ['不限'];
+  if (config.collectWithoutKeyword) {
+    return (
+      `队列构成（${platformLabel(platform)}）· 无关键字采集模式（忽略投递方向关键词）：` +
+      `城市 ${locations.length} 个 [${locations.join('、')}] × 求职类型 ${employmentTypes.length} 个 [${employmentTypes.join('、')}]` +
+      ` → 生成 ${queueLength} 个搜索组合`
+    );
+  }
+  const directions = selectedDirectionItems(directionPlan);
+  const keywordTotal = directions.reduce((n, d) => n + d.keywords.length, 0);
+  const dirText = directions.length
+    ? directions
+        .map((d) => `${d.name}（${d.keywords.length} 词：${d.keywords.join(' / ')}）`)
+        .join('；')
+    : '无启用方向';
+  return (
+    `队列构成（${platformLabel(platform)}）：` +
+    `方向 ${directions.length} 个 [${dirText}]` +
+    ` × 城市 ${locations.length} 个 [${locations.join('、')}]` +
+    ` × 求职类型 ${employmentTypes.length} 个 [${employmentTypes.join('、')}]` +
+    ` · 关键词合计 ${keywordTotal} 个（同 URL 自动去重）` +
+    ` → 生成 ${queueLength} 个搜索组合`
+  );
+}
+
+// 统一收口仍停在 running/queued 的采集任务，避免出现「任务显示进行中、工作台却没有暂停/停止按钮」的僵尸任务。
+// 触发场景：用户停止、命中风控中断、采集异常抛出、应用重启 / 渲染层刷新（内存采集状态丢失）。
+function settleAllCollectRuns(
+  label: string,
+  status: 'skipped' | 'failed' = 'skipped',
+  error = '',
+): void {
+  const store = useDataStore.getState();
+  for (const r of store.taskRuns) {
+    if (!isCollectRunId(r.id)) continue;
+    if (r.status !== 'running' && r.status !== 'queued') continue;
+    store.updateTaskRun(r.id, {
+      status,
+      ...(status === 'failed' ? { stage: 'failed' as TaskStage } : {}),
+      stageLabel: label,
+      ...(error ? { error } : {}),
+      updatedAt: Date.now(),
+    });
+  }
+}
+
+// 采集遇到错误 / 需要人工登录或验证时：弹原生系统对话框提醒（同一类问题 30 秒内只弹一次，避免刷屏）
+const collectAlertAt: Record<string, number> = {};
+function alertCollectIssue(
+  key: string,
+  title: string,
+  message: string,
+  detail?: string,
+  type: 'warning' | 'error' = 'warning',
+): void {
+  const now = Date.now();
+  if (now - (collectAlertAt[key] || 0) < 30000) return;
+  collectAlertAt[key] = now;
+  showSystemDialog(title, message, detail, { type });
+}
 
 // 与任务状态机对应的可跟踪阶段（webview DOM 兜底投递会回传这些阶段）
 const TRACKED_STAGES: TaskStage[] = [
@@ -321,6 +398,12 @@ export default function Workbench() {
   });
   const visualActiveRef = useRef(false);
   const visualTabRef = useRef('');
+  // ===== 风控弹框（唯一界面入口）=====
+  // 命中风控时日志滚动区基本不会被看到（窗口可能在托盘 / 用户在看别的页），而风控升级是分钟级的，
+  // 所以必须有一个挡在前面的弹框 + 系统通知（见 riskAlert.ts / components/RiskAlertModal）。
+  const [riskAlert, setRiskAlert] = useState<RiskAlert | null>(null);
+  /** 触发风控的标签页：弹框主按钮据此把用户切到「被拦的那一页」去验滑块 */
+  const riskTabRef = useRef('');
   const collectDoneResolve = useRef<(() => void) | null>(null);
   // P09：collect-progress 高频回传 → rAF 节流 setVisualItem，避免逐条进度整页重渲染
   const visualItemBufRef = useRef<{ index: number; total: number; title: string; company: string; status: string; phase: string }>({ index: 0, total: 0, title: '', company: '', status: '', phase: '' });
@@ -418,6 +501,17 @@ export default function Workbench() {
   // P09：卸载时取消未执行的 rAF，避免卸载后 setState
   useEffect(() => () => {
     if (visualsRafRef.current != null) cancelAnimationFrame(visualsRafRef.current);
+  }, []);
+
+  // 启动/刷新时清理「僵尸采集任务」：应用重启、渲染层刷新或上次采集中断后，持久化的 cr_ 任务可能仍停在
+  // running/queued，而内存里的采集状态已丢失（界面不显示暂停/停止按钮，任务进度页又拒绝删除）。
+  // 工作台在 App 启动即常驻挂载，此时不可能有采集在跑 → 统一收口为失败，允许用户重新采集或删除。
+  useEffect(() => {
+    settleAllCollectRuns(
+      '已中断（上次采集未完成）',
+      'failed',
+      '上次采集未正常结束（应用重启 / 刷新 / 采集中断），可点「开始」重新采集，或删除该任务',
+    );
   }, []);
 
   const ensureBossLogin = async (): Promise<boolean> => {
@@ -1003,6 +1097,14 @@ export default function Workbench() {
     setVisualCollecting(false);
     setVisualPaused(false);
     setAutoAssist(false);
+    // 页内采集循环有**自己的**停止开关（webview.cjs::collectCtl.stopped）：只把宿主 ref 置假的话，
+    // 页面里仍会继续滚动 / 点击 / 打详情接口。命中风控时正对着验证页继续动作是最坏的结果
+    // （用户还没做完滑块，循环已经把页面顶走并继续发请求）。
+    const collectTab = visualTabRef.current;
+    if (collectTab) webviewApi.current?.sendInTab(collectTab, 'collect-control', { action: 'stop' });
+    // 隐身引擎（Camoufox）是一个独立进程，没有随 setAutoAssist 停下来的通道：显式置假，
+    // 否则它会在账号已被拦的情况下继续搜/发，直接把「验证」推成「封禁」。
+    cfxActiveRef.current = false;
     // 在途投递（页面已打开、等 apply-stage 终态）绝不能在这里清 activeId/applyStage：
     // 清空后 handleApplyStage 会丢弃页内回传 → 只能等兜底超时 → 岗位被误判失败。
     // 这种情形由通道函数自己收口（见 deliveryInFlightRef / domResult.mode==='aborted'）。
@@ -1266,7 +1368,19 @@ export default function Workbench() {
     if (activeId && !opts?.deferPending) {
       updatePending(activeId, { status: 'failed', error: msg, retryable: signal?.retryable === true, riskBlocked: severity === 'banned' });
     }
-    addLog(severity === 'banned' || severity === 'challenge' ? 'error' : 'warn', `风控拦截：${msg}`);
+    // 提示统一走风控总线：自动沟通 / 跟聊监听命中同样的事件也走这里，
+    // 由订阅方（下面的 useEffect）产出弹框 + 系统通知，文案来自 riskAlert.ts 同一份 steps。
+    publishRisk({ code: code ?? null, message: msg, cooldownMs, tabId: riskTabRef.current, source: 'workbench' });
+    // 采集通道遇险即停：验证页还开着时继续滚动 / 点击会把人机验证推成封禁
+    if (visualActiveRef.current) {
+      visualActiveRef.current = false;
+      const collectTab = visualTabRef.current;
+      if (collectTab) webviewApi.current?.sendInTab(collectTab, 'collect-control', { action: 'stop' });
+      // 立即唤醒等待 collect-done 的采集循环并收口进行中的采集任务（页面被风控重定向时 collect-done 可能永远不回）
+      collectDoneResolve.current?.();
+      settleAllCollectRuns('已中断（命中风控 / 需人工验证）', 'failed', '采集中断：触发平台风控或安全验证，请人工完成验证后重新开始采集');
+    }
+    addLog(severity === 'banned' || severity === 'challenge' ? 'error' : 'warn', `风控拦截（${severity}）：${msg}`);
     setApplyStage(null);
     recomputeStats();
     // ⚠️ 所有非「登录失效」的风控码都必须写冷却（32/1006 之外还有 35/36/37/38）。
@@ -1284,15 +1398,82 @@ export default function Workbench() {
     } else {
       pauseAssist(`${msg}。已暂停并冷却 ${Math.ceil(cooldownMs / 60000)} 分钟：若右侧浏览器出现安全验证，请人工完成后再点"重新投递"。`);
     }
-    // 窗口可能在托盘里：风控暂停必须让人看见（不是程序坏了，是被平台拦了，需要人工处理）
-    notifyRiskPaused(code ?? '-', msg);
   }, [activeId, updatePending, addLog, recomputeStats, pauseAssist]);
+
+  // ===== 风控提示的总出口（唯一）=====
+  // 任何通道 publishRisk 后：① 弹框给出「现在该做什么」，② Windows 通知把人叫回来（窗口可能在托盘里）。
+  // 文案由 riskAlert.ts 统一产出，避免「通知说去验滑块、弹框却说重试」这种会直接把人推向封禁的错配。
+  useEffect(() => {
+    return subscribeRisk((event) => {
+      const alert = buildRiskAlert({ code: event.code, message: event.message, cooldownMs: event.cooldownMs });
+      if (event.tabId) riskTabRef.current = event.tabId;
+      setRiskAlert(alert);
+      // 点通知 = 回到应用并切到被拦的那一页（见下方 onNotifyAction 订阅）
+      notifyRiskAlert(alert, { kind: 'risk-verify' });
+    });
+  }, []);
 
   // 内置浏览器导航到 403.html?code=32 / verify-slider / security-check 时由 BrowserView 回传。
   // 只做账号级保护（冷却 + 通知），不标当前投递岗位 —— 这些 URL 也可能来自采集标签或用户手动浏览。
-  const handleRiskRedirect = useCallback((data: { url: string; code: number | null; message: string }) => {
+  const handleRiskRedirect = useCallback((data: { url: string; code: number | null; message: string; tabId?: string }) => {
+    // 记住被拦的标签页：35（滑块）必须在**那一页**完成，换页/重开都不算数
+    if (data.tabId) riskTabRef.current = data.tabId;
     handleRisk(data.code, data.message, { deferPending: true });
   }, [handleRisk]);
+
+  /**
+   * 风控弹框主按钮 / 通知点击：把用户送到被拦的那一页。
+   * 存在的意义：滑块验证的窗口期很短，让用户自己在多标签里找，往往还没找到就升级成封禁。
+   */
+  const focusRiskTab = useCallback(() => {
+    const tabId = riskTabRef.current;
+    if (!tabId) return;
+    if (webviewApi.current?.hasTab?.(tabId)) webviewApi.current?.activateTab?.(tabId);
+  }, []);
+
+  const handleRiskPrimary = useCallback(() => {
+    focusRiskTab();
+    setRiskAlert(null);
+  }, [focusRiskTab]);
+
+  // ===== 风控演练（仅开发态）=====
+  // 用途：验收「Windows 通知 + 弹框 + 冷却 + 全局暂停」整条链路，且**不向任何平台发请求**。
+  // 为什么必须靠注入：真机故意触发 32/36 会把封禁从 1 天推到 3 天（这正是当前的实际情况），
+  // 所以这几个码只能在本地演练，不能在真实账号上「试一下」。
+  // 触发方式：Ctrl+Alt+Shift+1..7 → 31 / 32 / 35 / 36 / 37 / 38 / 1006
+  useEffect(() => {
+    if (!import.meta.env.DEV) return;
+    const codeByKey: Record<string, number> = { '1': 31, '2': 32, '3': 35, '4': 36, '5': 37, '6': 38, '7': 1006 };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (!ev.ctrlKey || !ev.altKey || !ev.shiftKey) return;
+      const code = codeByKey[ev.key];
+      if (!code) return;
+      ev.preventDefault();
+      const pausedBefore = useSettingsStore.getState().config.pausedUntil;
+      addLog('warn', `【风控演练】注入风控码 ${code}（不发起任何平台请求；8 秒后自动解除冷却）`);
+      handleRisk(code, `【演练】风控码 ${code}`, { deferPending: true });
+      // 演练前本来没有冷却 → 演练后自动复位，避免把自己锁在 120 分钟里
+      if (pausedBefore === 0) {
+        setTimeout(() => {
+          useSettingsStore.getState().setConfig({ pausedUntil: 0 });
+          addLog('info', '【风控演练】冷却已自动复位，可继续正常操作');
+        }, 8000);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleRisk, addLog]);
+
+  // 系统通知被点击（主进程经 jc:notify-action 转发）：只处理风控这一类动作，
+  // 其余 kind 由 App.tsx 的订阅负责，互不干扰。
+  useEffect(() => {
+    const off = window.electron?.onNotifyAction?.((action) => {
+      if (!action || action.kind !== 'risk-verify') return;
+      useAppStore.getState().setRoute('workbench');
+      focusRiskTab();
+    });
+    return () => { off?.(); };
+  }, [focusRiskTab]);
 
   // ===== 投递成功处理（API / DOM 兜底共用）=====
   const handleDelivered = useCallback((candidateId: string, tabId?: string) => {
@@ -1347,6 +1528,22 @@ export default function Workbench() {
         setVisualItem({ ...visualItemBufRef.current });
       });
     }
+    // ===== 采集动作预算（账号级共享）=====
+    // 采一个岗位 = 滚动 + 高亮 + 点击展开 + 1~2 次详情请求，必须计入与投递**同一份**预算
+    // （见 deliveryThrottle.ts 头注释：任何引擎都不得自建 pacer，否则账号级上限直接翻倍）。
+    // 预算耗尽 → 本批立即收口：继续跑只会把「限速(1006)」推成「验证(35) → 异常(36) → 封禁(32)」。
+    if (data?.phase === 'done') {
+      const pacer = sharedPacer(useSettingsStore.getState().config.maxActionsPerMinute);
+      if (pacer.canAct()) {
+        pacer.record();
+      } else {
+        visualActiveRef.current = false;
+        const tab = visualTabRef.current;
+        if (tab) webviewApi.current?.sendInTab(tab, 'collect-control', { action: 'stop' });
+        addLog('warn', `采集动作预算已用尽（${pacer.budget} 次/分钟，与投递共享）：本批采集已收口。请 10 分钟后再继续，或到「设置 → 防封号」调低「每分钟动作」`);
+        message.warning('采集动作预算已用尽，本批已收口（防止触发平台限速 / 封禁）');
+      }
+    }
     if (data?.phase === 'done' && data?.job) {
       // 采集逐卡产出不等分析：投进有界并发队列，杜绝无界并发 LLM 调用。
       // ingestJob 内部已 try/catch 兜底不会 reject，此处 catch 仅防队列自身异常产生 unhandledrejection。
@@ -1367,8 +1564,25 @@ export default function Workbench() {
       addLog('warn', `当前页未找到岗位卡片，DOM 诊断：${String(data?.status || '').slice(0, 300)}`);
     } else if (data?.phase === 'login-required') {
       // 平台未登录：记入 ref，采集主循环立即收口（不再对同一平台空跑剩余搜索组合）
-      visualLoginBlockedRef.current = String(data?.status || '平台未登录或登录态已失效');
-      addLog('warn', `可视化采集收口：${String(data?.status || '').slice(0, 200)}`);
+      const status = String(data?.status || '平台未登录或登录态已失效');
+      visualLoginBlockedRef.current = status;
+      addLog('warn', `可视化采集收口：${status.slice(0, 200)}`);
+      alertCollectIssue(
+        'login',
+        '采集已中断：需要登录 / 验证',
+        '请到右侧内置浏览器完成登录或安全验证，然后重新开始采集。',
+        status,
+      );
+    } else if (data?.phase === 'collect-error') {
+      const status = String(data?.status || '采集页查询异常');
+      addLog('warn', `采集出错：${status.slice(0, 200)}`);
+      alertCollectIssue(
+        'collect-error',
+        '采集过程中出错',
+        '请查看右侧浏览器与日志；若页面出现安全验证，请人工完成后重新开始采集。',
+        status,
+        'error',
+      );
     } else if (data?.phase === 'platform-mismatch') {
       // 仅诊断：preload 以页面 hostname 为权威，不一致说明标签选错了（不会静默采错平台）
       addLog('warn', `采集平台自检：${String(data?.status || '').slice(0, 200)}`);
@@ -1409,7 +1623,9 @@ export default function Workbench() {
       // 旧公式只按 settleMs 线性估算，列表页更长时会在页内仍在采集时切走标签（跨组合串台）；
       // 现在把列表首屏等待与逐卡片节奏一并计入，并放宽到 15min 上限（仅作最后兜底）。
       const timeoutMs = Math.min(900000, listWaitMs + 120000 + 240 * settleMs);
-      timer = setTimeout(() => { if (visualActiveRef.current) finish(); }, timeoutMs);
+      // 兜底超时无条件 resolve：停止/风控后 visualActiveRef 已为 false，若页面因导航/销毁不回 collect-done，
+      // 旧逻辑会永远 hang 在这里，导致采集任务卡片停留在「进行中」且后续无法收口。
+      timer = setTimeout(finish, timeoutMs);
     });
   }, []);
 
@@ -1425,6 +1641,9 @@ export default function Workbench() {
       visualActiveRef.current = false;
       setVisualCollecting(false);
       setVisualPaused(false);
+      // 立即唤醒等待 collect-done 的采集循环，并收口进行中的采集任务（不依赖页面回包）
+      collectDoneResolve.current?.();
+      settleAllCollectRuns('已停止（未完成）');
     }
   }, []);
 
@@ -1527,6 +1746,13 @@ export default function Workbench() {
       return 'skip';
     }
 
+    // 全量采集开头先说明队列构成（方向 × 关键词 × 城市 × 求职类型 → 组合数）；定向重采只跑指定组合
+    if (runIds?.length) {
+      addLog('info', `定向重新采集（${platformLabel(platform)}）：仅执行指定的 ${queue.length} 个搜索组合（不走全量队列）`);
+    } else {
+      addLog('info', formatCollectQueueSummary(platform, directionPlan, config, queue.length));
+    }
+
     // BOSS 城市码校验（非 BOSS 平台的城市码由 platformUrls.ts 各自解析并直接进 URL，此处不适用）
     if (platform === 'boss') {
       const unresolvedCities = [...new Set(queue.map((q) => q.location).filter(Boolean))] as string[];
@@ -1564,7 +1790,13 @@ export default function Workbench() {
       return 'skip';
     }
 
-    const collectSpeedMs = Math.max(400, Number(config.collectSpeedMs) || 1200);
+    // 采集节奏 = max(设置页「采集速度」, 60000/每分钟动作预算)（见 collectPolicy.ts）。
+    // 单卡 = 一次滚动 + 一次点击展开 + 1~2 次详情请求，默认配置下收敛到 6 次/分钟；
+    // 旧口径直接取 collectSpeedMs（默认 1500ms ≈ 40 岗位/分钟），是账号被限速的主要来源。
+    const collectSpeedMs = effectiveCollectGapMs({
+      collectSpeedMs: config.collectSpeedMs,
+      maxActionsPerMinute: config.maxActionsPerMinute,
+    });
     // 搜索页加载等待上限：可配置（设置 → 搜索采集范围控制），默认 30s。
     const pageTimeoutMs = Math.max(5000, Number(config.collectPageTimeoutMs) || 30000);
     // ===== 页面就绪判定（以「页面自身事实」为权威）=====
@@ -1615,10 +1847,11 @@ export default function Workbench() {
       return `${base}，末次 ${describePage(r.st)}${r.st.url ? `，URL=${String(r.st.url).slice(0, 120)}` : ''}${loginWallHit(r.st) ? '，命中登录特征' : ''}`;
     };
 
-    const waitTabReady = async (tabId: string, timeoutMs: number, keyword: string): Promise<PageReadyResult> => {
+    const waitTabReady = async (tabId: string, timeoutMs: number, keyword: string, expectedUrl: string): Promise<PageReadyResult> => {
       const startedAt = Date.now();
       const deadline = startedAt + timeoutMs;
       let lastNotice = 0;
+      let staleLogged = false;
       let st: any | null = null;
       let probes = 0;
       let okProbes = 0;
@@ -1635,9 +1868,23 @@ export default function Workbench() {
           addLog('warn', `「${keyword}」页面命中登录墙（${describePage(probed)}）→ 判定为未登录，本平台立即收口`);
           return { ready: false, reason: 'login', st: probed, probes, okProbes };
         }
+        // ===== 目标页校验（关键）=====
+        // 上一组合的页面**同样**满足 readyState=complete / 卡片>0 / 正文够长，若只按这三个条件放行，
+        // 新导航刚发起就会被判「已就绪」，下一轮 loadURLInTab 又把还在加载的页顶掉 →
+        // 日志里成片的 ERR_ABORTED + 点到空卡片 + 解析不全。因此必须比对目标页身份。
+        const onTarget = Boolean(st?.url) && sameCollectTarget(String(st?.url), expectedUrl);
         // 探测有响应 ⇒ preload 已就绪（比宿主的标记更可靠）
         const preloadOk = preloadFlag || Boolean(st);
-        if (preloadOk && pageUsable(st)) {
+        if (probed && !onTarget && pageUsable(probed) && !staleLogged) {
+          staleLogged = true;
+          addLog(
+            'info',
+            sameCollectPath(String(probed.url || ''), expectedUrl)
+              ? `「${keyword}」当前页面仍是上一组合（${String(probed.url || '').slice(0, 100)}），继续等待目标页`
+              : `「${keyword}」当前页面不是目标页（${String(probed.url || '').slice(0, 100)}），继续等待`,
+          );
+        }
+        if (preloadOk && pageUsable(st) && onTarget) {
           if (!overlay) {
             addLog('info', `「${keyword}」页面就绪（${describePage(st)}，耗时 ${Math.round((Date.now() - startedAt) / 1000)}s）`);
             return { ready: true, reason: 'ok', st, probes, okProbes };
@@ -1698,11 +1945,12 @@ export default function Workbench() {
       // 先跳转到搜索页链接，等 preload 就绪 + 加载遮罩消失（页面真正可注入）
       webviewApi.current?.loadURLInTab(tabId, item.url);
       const kwLabel = keywordLabel(item.keyword);
-      let waitRes = await waitTabReady(tabId, pageTimeoutMs, kwLabel);
+      let waitRes = await waitTabReady(tabId, pageTimeoutMs, kwLabel, item.url);
       // 未登录 / 登录态失效属「平台级」故障：**不重试**（重试只会再白等一整轮），
       // 记录原因后由主循环收口本平台剩余搜索组合（与 collectFaultScope 的平台级口径一致）。
       if (!waitRes.ready && waitRes.reason === 'login') {
-        visualLoginBlockedRef.current = `${kwLabel} 未登录或登录态已失效（页面命中登录墙）`;
+        const blocked = `${kwLabel} 未登录或登录态已失效（页面命中登录墙）`;
+        visualLoginBlockedRef.current = blocked;
         markCollectRun(runId, baseRun, {
           status: 'failed',
           stage: 'failed',
@@ -1710,13 +1958,19 @@ export default function Workbench() {
           error: '未登录或登录态已失效：请先在内置浏览器登录该平台后再采集',
           progress: Math.round(((qi + 1) / queue.length) * 100),
         });
+        alertCollectIssue(
+          'login',
+          '采集已中断：需要登录 / 验证',
+          '请到右侧内置浏览器完成登录或安全验证，然后重新开始采集。',
+          blocked,
+        );
         continue;
       }
       if (!waitRes.ready && waitRes.reason === 'timeout' && visualActiveRef.current) {
         // 首次等待超时：重载一次再等一轮（BOSS 偶发首屏挂起 / 重定向吞掉导航事件导致标记不翻转）
         addLog('warn', `「${kwLabel}」页面首次加载超时（${Math.round(pageTimeoutMs / 1000)}s；${describeProbe(waitRes)}），自动重载重试一次…`);
         webviewApi.current?.loadURLInTab(tabId, item.url);
-        waitRes = await waitTabReady(tabId, pageTimeoutMs, kwLabel);
+        waitRes = await waitTabReady(tabId, pageTimeoutMs, kwLabel, item.url);
       }
       if (!waitRes.ready) {
         if (!visualActiveRef.current) break;
@@ -1739,6 +1993,12 @@ export default function Workbench() {
           error: `搜索页加载超时（${Math.round(pageTimeoutMs / 1000)}s × 2 次）；${probeDiag}`,
           progress: Math.round(((qi + 1) / queue.length) * 100),
         });
+        alertCollectIssue(
+          'page-timeout',
+          '采集页面加载失败',
+          '有搜索组合连续两次加载超时，已跳过。若页面出现验证 / 登录，请先在右侧浏览器人工处理后再重新采集。',
+          probeDiag,
+        );
         continue;
       }
       await visualWait(2500);
@@ -1760,7 +2020,8 @@ export default function Workbench() {
         listTimeoutMs: pageTimeoutMs,
         autoScroll: config.listAutoScroll !== false,
         scrollRounds: Number(config.listScrollRounds) > 0 ? Number(config.listScrollRounds) : 0,
-        maxJobs: Math.max(1, Number(config.maxJobsPerRun) || 1000),
+        // 单批岗位上限：老配置里的 1000 也会被夹到硬上限（见 collectPolicy.ts）
+        maxJobs: effectiveCollectMaxJobs(config.maxJobsPerRun),
         // 平台自检用：preload 以页面 hostname 为权威，不一致时回传 platform-mismatch 诊断
         platform,
       });
@@ -1853,6 +2114,13 @@ export default function Workbench() {
     }
     const pfLabel = platformLabel(platform);
 
+    // 隐身采集开头同样说明队列构成；定向重采只跑指定组合
+    if (runIds?.length) {
+      addLog('info', `定向重新采集（${pfLabel}）：仅执行指定的 ${queue.length} 个搜索组合（不走全量队列）`);
+    } else {
+      addLog('info', formatCollectQueueSummary(platform, directionPlan, config, queue.length));
+    }
+
     cfxActiveRef.current = true;
     setCfxCollecting(true);
     let collectedCount = 0;
@@ -1934,21 +2202,24 @@ export default function Workbench() {
           // 故障影响范围：队列级（风控/受限/环境异常）→ 本平台收尾后整批中止；
           // 平台级（未登录/单次动作失败）→ 只收尾本平台，后续平台继续。
           if (collectFaultScope(lastCode) === 'queue') queueAborted = true;
+          // 风控一律走 handleRisk（唯一入口）：冷却 + 暂停 + 日志 + **Windows 通知 + 弹框**。
+          // 旧实现只写日志与冷却 —— 窗口在托盘里时用户看不到，等发现时已是下一级封禁。
           if (isCamoufoxStopCode(lastCode)) {
-            addLog('error', `隐身采集命中风控码 ${lastCode}：${result.message || ''}。立即停止并进入冷却，请人工处理。`);
-            useSettingsStore.getState().setConfig({ pausedUntil: nextCooldownUntil(useSettingsStore.getState().config, classifyRiskCode(lastCode)) });
+            addLog('error', `隐身采集命中风控码 ${lastCode}（「${keywordLabel(item.keyword)}」）：${result.message || ''}`);
             markCollectRun(runId, baseRun, {
               status: 'failed', stage: 'failed', stageLabel: `风控码 ${lastCode}`, error: errMsg,
               progress: Math.round(((qi + 1) / queue.length) * 100),
             });
+            handleRisk(lastCode, `隐身采集命中风控码 ${lastCode}：${errMsg}`, { deferPending: true });
             break;
           }
           if (isCamoufoxEnvCode(lastCode)) {
-            addLog('error', `隐身采集命中环境异常码 ${lastCode}：${result.message || ''}。请先到「设置 → Camoufox 隐身引擎」扫码登录后再试。`);
+            addLog('error', `隐身采集命中环境异常码 ${lastCode}（「${keywordLabel(item.keyword)}」）：${result.message || ''}。请先到「设置 → Camoufox 隐身引擎」扫码登录后再试。`);
             markCollectRun(runId, baseRun, {
               status: 'failed', stage: 'failed', stageLabel: `环境异常码 ${lastCode}`, error: errMsg,
               progress: Math.round(((qi + 1) / queue.length) * 100),
             });
+            handleRisk(lastCode, `隐身采集命中环境异常码 ${lastCode}：${errMsg}`, { deferPending: true });
             break;
           }
           addLog('warn', `隐身搜索「${keywordLabel(item.keyword)}」返回空：${errMsg}`);
@@ -2028,6 +2299,7 @@ export default function Workbench() {
           outcome = await runCollectFor(pf);
         } catch (e) {
           addLog('error', `采集平台「${platformLabel(pf)}」执行失败：${String((e as Error)?.message || e)}`);
+          settleAllCollectRuns('采集异常中止', 'failed', `采集执行失败：${String((e as Error)?.message || e)}`);
         }
         // 队列级阻断（风控/受限/环境异常）：不再继续剩余平台，交人工确认后再采（BossHunter orchestrator 口径）
         if (outcome === 'abort') {
@@ -2088,6 +2360,7 @@ export default function Workbench() {
           outcome = await runCollectFor(pf, ids);
         } catch (e) {
           addLog('error', `采集平台「${platformLabel(pf)}」执行失败：${String((e as Error)?.message || e)}`);
+          settleAllCollectRuns('采集异常中止', 'failed', `采集执行失败：${String((e as Error)?.message || e)}`);
         }
         // 队列级阻断：定时采集同样整批中止，避免在风控/受限状态下继续打其它平台
         if (outcome === 'abort') {
@@ -2301,12 +2574,9 @@ export default function Workbench() {
         return;
       }
       if (isCamoufoxStopCode(code)) {
+        // 岗位侧先落终态（本通道就此收手），账号侧统一交给 handleRisk：冷却 + 全局暂停 + 通知 + 弹框
         updatePending(candidate.id, { status: 'failed', error: msg, retryable: false, riskBlocked: true });
-        addLog('error', `Camoufox 投递命中风控码 ${code}：${msg}。立即暂停并进入冷却，请人工处理，切勿重复重试。`);
-        useSettingsStore.getState().setConfig({ pausedUntil: nextCooldownUntil(useSettingsStore.getState().config, classifyRiskCode(code)) });
-        setApplyStage(null);
-        recomputeStats();
-        pauseAssist(`${msg}。已强制暂停并进入冷却，请人工核对处理。`);
+        handleRisk(code, `Camoufox 投递命中风控码 ${code}：${msg}`, { deferPending: true });
         return;
       }
       updatePending(candidate.id, { status: 'failed', error: msg });
@@ -3493,6 +3763,13 @@ export default function Workbench() {
           overlaySuppressed={visualCollecting}
         />
       </div>
+
+      {/* 风控弹框：命中任何风控码都必须让用户看见（可能在别的页面 / 窗口已收进托盘） */}
+      <RiskAlertModal
+        alert={riskAlert}
+        onPrimary={handleRiskPrimary}
+        onClose={() => setRiskAlert(null)}
+      />
     </div>
   );
 }

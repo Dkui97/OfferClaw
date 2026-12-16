@@ -106,6 +106,8 @@ interface DataState {
   setTaskRuns: (runs: TaskRun[]) => void;
   /** 删除单条任务（仅移除该卡片，不动其它任务与岗位记录） */
   removeTaskRun: (id: string) => void;
+  /** 批量删除任务记录（按 id 移除，未命中的 id 自动忽略） */
+  removeTaskRunsMany: (ids: string[]) => void;
   /** 追加某日的达标岗位导出记录（用于当天内去重累积） */
   mergeQualifiedExports: (date: string, items: QualifiedJobExport[]) => void;
 
@@ -229,6 +231,14 @@ export const useDataStore = create<DataState>()(
         set((s) => ({ taskRuns: s.taskRuns.map((r) => (r.id === id ? { ...r, ...patch } : r)) })),
       setTaskRuns: (runs) => set({ taskRuns: runs }),
       removeTaskRun: (id) => set((s) => ({ taskRuns: s.taskRuns.filter((r) => r.id !== id) })),
+      removeTaskRunsMany: (ids) =>
+        set((s) => {
+          const targets = new Set((Array.isArray(ids) ? ids : []).map(String));
+          if (!targets.size) return s;
+          const next = s.taskRuns.filter((r) => !targets.has(r.id));
+          if (next.length === s.taskRuns.length) return s;
+          return { taskRuns: next };
+        }),
       mergeQualifiedExports: (date, items) =>
         set((s) => {
           const next = { ...s.qualifiedExports, [date]: items };

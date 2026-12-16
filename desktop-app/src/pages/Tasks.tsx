@@ -131,6 +131,7 @@ export default function Tasks() {
   const removePendingMany = useDataStore((s) => s.removePendingMany);
   const updateTaskRun = useDataStore((s) => s.updateTaskRun);
   const removeTaskRun = useDataStore((s) => s.removeTaskRun);
+  const removeTaskRunsMany = useDataStore((s) => s.removeTaskRunsMany);
   const addLog = useRuntimeLogsStore((s) => s.addLog);
   const recomputeStats = useDataStore((s) => s.recomputeStats);
   const setRoute = useAppStore((s) => s.setRoute);
@@ -139,6 +140,8 @@ export default function Tasks() {
   const config = useSettingsStore((s) => s.config);
   const [filter, setFilter] = useState<'all' | PendingStatus>('all');
   const [showIgnored, setShowIgnored] = useState(false);
+  // 执行任务列表的批量选择（仅存 id，渲染时与当前 taskRuns 求交集，外部删除后自动失效）
+  const [selectedTaskIds, setSelectedTaskIds] = useState<string[]>([]);
   // 匹配点 / 缺口「查看全部」弹窗（展示完整内容 + 缺口匹配说明）
   const [detailModal, setDetailModal] = useState<{ kind: 'match' | 'gap'; item: PendingItem } | null>(null);
 
@@ -291,14 +294,49 @@ export default function Tasks() {
     setRoute('workbench');
   };
 
+  // 可删除判定：采集任务允许直接删除（中断/重启后可能停在执行中，工作台已无对应停止按钮）；
+  // 正在执行的投递任务保留保护，不允许被误删。
+  const isTaskDeletable = (t: TaskRun) => t.status !== 'running' || isCollectRun(t);
+  const deletableTaskIds = useMemo(
+    () => taskRuns.filter(isTaskDeletable).map((t) => t.id),
+    // isTaskDeletable 只依赖 t 自身字段，taskRuns 变化时重算即可
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [taskRuns],
+  );
+  const selectedTaskIdSet = useMemo(() => new Set(selectedTaskIds), [selectedTaskIds]);
+  const selectedTaskCount = useMemo(
+    () => deletableTaskIds.filter((id) => selectedTaskIdSet.has(id)).length,
+    [deletableTaskIds, selectedTaskIdSet],
+  );
+  const toggleTaskSelected = (id: string, checked: boolean) => {
+    setSelectedTaskIds((prev) => (checked ? (prev.includes(id) ? prev : [...prev, id]) : prev.filter((x) => x !== id)));
+  };
   const onDeleteTask = (t: TaskRun) => {
-    if (t.status === 'running') {
-      message.warning('该任务正在执行中，请先在工作台停止采集后再删除');
+    if (!isTaskDeletable(t)) {
+      message.warning('该任务正在执行中，请先在工作台停止投递后再删除');
       return;
     }
     removeTaskRun(t.id);
+    setSelectedTaskIds((prev) => prev.filter((id) => id !== t.id));
     addLog('warn', `已删除任务：${taskLabelOf(t)}`);
     message.success('已删除任务');
+  };
+  const onDeleteSelectedTasks = () => {
+    const ids = deletableTaskIds.filter((id) => selectedTaskIdSet.has(id));
+    if (!ids.length) { message.info('请先勾选要删除的任务'); return; }
+    Modal.confirm({
+      title: `删除选中的 ${ids.length} 条任务？`,
+      content: '仅移除这些任务记录，不影响已采集的岗位与投递进度。',
+      okText: '确认删除',
+      cancelText: '取消',
+      okButtonProps: { danger: true },
+      onOk: () => {
+        removeTaskRunsMany(ids);
+        setSelectedTaskIds([]);
+        addLog('warn', `已批量删除 ${ids.length} 条任务记录`);
+        message.success(`已删除 ${ids.length} 条任务`);
+      },
+    });
   };
 
   // 已停止 / 已跳过：进度区下方 stageLabel 已说明「已停止（未完成）」等原因，
@@ -343,26 +381,63 @@ export default function Tasks() {
             action={<Button type="primary" icon={<RocketOutlined />} onClick={() => setRoute('workbench')}>去工作台</Button>}
           />
         ) : (
+          <>
+          <div className="task-bulk-bar">
+            <Checkbox
+              indeterminate={selectedTaskCount > 0 && selectedTaskCount < deletableTaskIds.length}
+              checked={deletableTaskIds.length > 0 && selectedTaskCount >= deletableTaskIds.length}
+              disabled={deletableTaskIds.length === 0}
+              onChange={(e) => setSelectedTaskIds(e.target.checked ? deletableTaskIds : [])}
+            >
+              全选
+            </Checkbox>
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              已选 {selectedTaskCount} / {taskRuns.length}
+            </Text>
+            <Button
+              size="small"
+              danger
+              icon={<DeleteOutlined />}
+              disabled={selectedTaskCount === 0}
+              onClick={onDeleteSelectedTasks}
+            >
+              批量删除
+            </Button>
+            {selectedTaskCount > 0 && (
+              <Button size="small" type="link" style={{ padding: 0 }} onClick={() => setSelectedTaskIds([])}>
+                取消选择
+              </Button>
+            )}
+          </div>
           <div className="task-list-scrollable">
             {taskRuns.map((t) => {
               const meta = taskStatusMeta(t);
               const isCollectTask = String(t.id || '').startsWith('cr_');
+              const deletable = isTaskDeletable(t);
               return (
                 <div key={t.id} className="task-row">
-                  <div style={{ minWidth: 220 }}>
-                    <Text strong style={{ fontSize: 14 }}>{t.directionName || (isCollectTask ? '搜索采集' : '投递任务')}</Text>
-                    <Tag
-                      color={isCollectTask ? 'geekblue' : 'default'}
-                      style={{ marginLeft: 6, margin: 0, transform: 'translateY(-1px)' }}
-                    >
-                      {isCollectTask ? '采集任务' : '投递任务'}
-                    </Tag>
-                    <Text type="secondary" style={{ fontSize: 12, display: 'block' }}>
-                      关键词：{t.keyword}{t.location ? ` · 城市：${t.location}` : ''}
-                    </Text>
-                    {t.error ? (
-                      <Text type="danger" style={{ fontSize: 12, display: 'block' }}>⚠ {t.error}</Text>
-                    ) : null}
+                  <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, flex: '1 1 auto', minWidth: 220 }}>
+                    <Checkbox
+                      checked={selectedTaskIdSet.has(t.id)}
+                      disabled={!deletable}
+                      onChange={(e) => toggleTaskSelected(t.id, e.target.checked)}
+                      style={{ marginTop: 3, flex: '0 0 auto' }}
+                    />
+                    <div style={{ minWidth: 0 }}>
+                      <Text strong style={{ fontSize: 14 }}>{t.directionName || (isCollectTask ? '搜索采集' : '投递任务')}</Text>
+                      <Tag
+                        color={isCollectTask ? 'geekblue' : 'default'}
+                        style={{ marginLeft: 6, margin: 0, transform: 'translateY(-1px)' }}
+                      >
+                        {isCollectTask ? '采集任务' : '投递任务'}
+                      </Tag>
+                      <Text type="secondary" style={{ fontSize: 12, display: 'block' }}>
+                        关键词：{t.keyword}{t.location ? ` · 城市：${t.location}` : ''}
+                      </Text>
+                      {t.error ? (
+                        <Text type="danger" style={{ fontSize: 12, display: 'block' }}>⚠ {t.error}</Text>
+                      ) : null}
+                    </div>
                   </div>
                   <div style={{ flex: 1, maxWidth: 320 }}>
                     <Progress
@@ -404,6 +479,7 @@ export default function Tasks() {
               );
             })}
           </div>
+          </>
         )}
       </Card>
 

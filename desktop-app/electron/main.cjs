@@ -2992,6 +2992,37 @@ ipcMain.handle('jc:notify', (_event, payload) => {
   return showSystemNotification(payload?.title, payload?.body, payload?.clickAction);
 });
 
+// 渲染层请求原生系统弹窗（采集遇到登录墙/验证/错误时提醒用户人工处理）。
+// 与 jc:notify 共用同一份通知开关；非阻塞（showMessageBox 返回 Promise，不 await），失败静默降级。
+ipcMain.handle('jc:system-dialog', (_event, payload) => {
+  if (!trayPrefs.notify) return { ok: false, skipped: 'disabled' };
+  try {
+    const opts = {
+      type: payload?.type === 'error' ? 'error' : 'warning',
+      title: String(payload?.title || 'BossClaw').slice(0, 80),
+      message: String(payload?.message || '').slice(0, 300),
+      detail: String(payload?.detail || '').slice(0, 1200),
+      buttons: ['知道了'],
+      defaultId: 0,
+      noLink: true,
+    };
+    const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+    if (win) {
+      try {
+        if (win.isMinimized()) win.restore();
+        if (!win.isVisible()) win.show();
+        win.focus();
+      } catch {}
+      void dialog.showMessageBox(win, opts).catch(() => {});
+    } else {
+      void dialog.showMessageBox(opts).catch(() => {});
+    }
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: String(e?.message || e) };
+  }
+});
+
 // 检查 BOSS 直聘登录态：以 webview 持久化会话（persist:bossclaw）中的 wt2 主会话 cookie 为准。
 // wt2 是 zhipin.com 的登录主 cookie，未登录时不存在；过期 cookie 不会由 Electron 返回。
 // 多平台适配：同分区同时上报 猎聘/智联/51Job 的登录态（各自鉴权 cookie 名）。
