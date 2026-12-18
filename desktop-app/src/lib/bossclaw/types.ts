@@ -587,6 +587,8 @@ export interface TaskRun {
   discovered?: number;
   analyzed?: number;
   failed?: number;
+  /** 采集批次 ID：一次全量采集生成的所有搜索组合共享同一批次（任务页按批次聚合展示，旧数据为空） */
+  collectBatchId?: string;
   status: 'running' | 'success' | 'failed' | 'skipped' | 'ignored' | 'waiting_review' | 'queued' | 'pending';
   stage: TaskStage;
   progress: number;

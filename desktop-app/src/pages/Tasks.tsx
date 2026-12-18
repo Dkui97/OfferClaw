@@ -38,9 +38,27 @@ import { fitLevelLabel } from '@/lib/bossclaw/fitLevel';
 import type { FitLevel } from '@/lib/bossclaw/fitLevel';
 import { EmptyState } from '@/components/feedback';
 import { electronApi } from '@/lib/electronApi';
+import { platformLabel } from '@/lib/bossclaw/platforms';
 import type { JobPlatform, MatchDimensionEvidence, PendingItem, PendingStatus, TaskRun } from '@/lib/bossclaw/types';
 
 const { Text } = Typography;
+
+type ChildFilter = 'issues' | 'all' | 'active';
+interface CollectBatchGroup {
+  key: string;
+  platform: JobPlatform;
+  title: string;
+  sortAt: number;
+  runs: TaskRun[];
+  total: number;
+  done: number;
+  failed: number;
+  running: number;
+  queued: number;
+  skipped: number;
+  percent: number;
+  directions: string[];
+}
 
 const STATUS_COLOR: Record<string, { color: string; label: string }> = {
   approved: { color: 'blue', label: '待投递' },
@@ -132,6 +150,7 @@ export default function Tasks() {
   const updateTaskRun = useDataStore((s) => s.updateTaskRun);
   const removeTaskRun = useDataStore((s) => s.removeTaskRun);
   const removeTaskRunsMany = useDataStore((s) => s.removeTaskRunsMany);
+  const upsertTaskRunsMany = useDataStore((s) => s.upsertTaskRunsMany);
   const addLog = useRuntimeLogsStore((s) => s.addLog);
   const recomputeStats = useDataStore((s) => s.recomputeStats);
   const setRoute = useAppStore((s) => s.setRoute);
@@ -142,6 +161,9 @@ export default function Tasks() {
   const [showIgnored, setShowIgnored] = useState(false);
   // 执行任务列表的批量选择（仅存 id，渲染时与当前 taskRuns 求交集，外部删除后自动失效）
   const [selectedTaskIds, setSelectedTaskIds] = useState<string[]>([]);
+  // 采集批次卡的展开状态 + 子组合筛选（默认只看未完成/失败，避免 200+ 组合一次铺开）
+  const [expandedBatchKeys, setExpandedBatchKeys] = useState<string[]>([]);
+  const [batchChildFilter, setBatchChildFilter] = useState<Record<string, ChildFilter>>({});
   // 匹配点 / 缺口「查看全部」弹窗（展示完整内容 + 缺口匹配说明）
   const [detailModal, setDetailModal] = useState<{ kind: 'match' | 'gap'; item: PendingItem } | null>(null);
 
@@ -348,6 +370,108 @@ export default function Tasks() {
     return { label: t.stageLabel || '进行中', color: 'blue' };
   };
 
+  // ===== 采集任务按「一次全量采集」聚合为批次总任务卡（底层仍是组合级 cr_ 记录） =====
+  const deliveryTaskRuns = useMemo(() => taskRuns.filter((t) => !isCollectRun(t)), [taskRuns]);
+  const collectBatches = useMemo<CollectBatchGroup[]>(() => {
+    const groups = new Map<string, TaskRun[]>();
+    for (const t of taskRuns) {
+      if (!isCollectRun(t)) continue;
+      const key = t.collectBatchId || 'legacy';
+      const arr = groups.get(key);
+      if (arr) arr.push(t);
+      else groups.set(key, [t]);
+    }
+    const list: CollectBatchGroup[] = [];
+    for (const [key, runs] of groups) {
+      const sample = runs[0];
+      const platform = runPlatform(sample);
+      const startedAt = key === 'legacy' ? 0 : (Number(key.split('_')[2]) || 0);
+      const sortAt = startedAt || Math.max(0, ...runs.map((r) => r.updatedAt || 0));
+      const done = runs.filter((r) => r.status === 'success').length;
+      const failed = runs.filter((r) => r.status === 'failed').length;
+      const running = runs.filter((r) => r.status === 'running').length;
+      const queued = runs.filter((r) => r.status === 'queued').length;
+      const skipped = runs.filter((r) => r.status === 'skipped' || r.status === 'ignored').length;
+      // 批次总进度 = 各组合真实进度均值：已结束组合按 100%，进行中/排队中按各自实时 progress 计入
+      const progressSum = runs.reduce((sum, r) => {
+        if (r.status === 'success' || r.status === 'failed' || r.status === 'skipped' || r.status === 'ignored') return sum + 100;
+        return sum + Math.max(0, Math.min(100, Number(r.progress) || 0));
+      }, 0);
+      const title = key === 'legacy'
+        ? '历史采集任务（未分批）'
+        : `${platformLabel(platform)} · 全量采集批次${startedAt ? ` ${new Date(startedAt).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })}` : ''}`;
+      list.push({
+        key,
+        platform,
+        title,
+        sortAt,
+        runs,
+        total: runs.length,
+        done,
+        failed,
+        running,
+        queued,
+        skipped,
+        // 整批实时进度保留 1 位小数：44/210 个组合时单个组合推进也能在总进度条上缓慢可见
+        percent: runs.length ? Math.round((progressSum / runs.length) * 10) / 10 : 0,
+        directions: Array.from(new Set(runs.map((r) => r.directionName || '').filter(Boolean))),
+      });
+    }
+    return list.sort((a, b) => b.sortAt - a.sortAt);
+  }, [taskRuns]);
+
+  const batchStatusMeta = (b: CollectBatchGroup) => {
+    if (b.running > 0) return { label: '进行中', color: 'blue' };
+    if (b.queued > 0) return { label: '排队中', color: 'cyan' };
+    if (b.failed > 0) return { label: '部分失败', color: 'red' };
+    if (b.skipped > 0) return { label: b.done > 0 ? '部分完成' : '已停止', color: 'orange' };
+    return { label: '已完成', color: 'green' };
+  };
+  const childStatusMeta = (t: TaskRun) => {
+    if (t.status === 'success') return { label: '已完成', color: 'green' };
+    if (t.status === 'failed') return { label: '失败', color: 'red' };
+    if (t.status === 'skipped' || t.status === 'ignored') return { label: '已跳过', color: 'default' };
+    if (t.status === 'queued') return { label: '排队中', color: 'cyan' };
+    return { label: t.stageLabel || '进行中', color: 'blue' };
+  };
+  const toggleBatchExpanded = (key: string) => {
+    setExpandedBatchKeys((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]));
+  };
+  const toggleBatchSelected = (batch: CollectBatchGroup, checked: boolean) => {
+    const ids = batch.runs.map((r) => r.id).filter((id) => deletableTaskIds.includes(id));
+    setSelectedTaskIds((prev) => {
+      if (checked) return Array.from(new Set([...prev, ...ids]));
+      const drop = new Set(ids);
+      return prev.filter((id) => !drop.has(id));
+    });
+  };
+  const onDeleteBatch = (batch: CollectBatchGroup) => {
+    const ids = batch.runs.map((r) => r.id);
+    removeTaskRunsMany(ids);
+    setSelectedTaskIds((prev) => prev.filter((id) => !ids.includes(id)));
+    addLog('warn', `已删除采集批次「${batch.title}」（${ids.length} 个搜索组合）`);
+    message.success(`已删除采集批次（${ids.length} 个搜索组合）`);
+  };
+  const onRetryCollectRuns = (runs: TaskRun[]) => {
+    const targets = runs.filter((t) => isCollectRun(t) && !isTaskBusy(t));
+    if (!targets.length) { message.info('没有可继续的搜索组合'); return; }
+    const platforms = Array.from(new Set(targets.map((t) => runPlatform(t))));
+    const now = Date.now();
+    upsertTaskRunsMany(targets.map((t) => ({
+      ...t,
+      status: 'queued' as const,
+      stage: 'queued' as const,
+      stageLabel: '已加入采集队列',
+      error: '',
+      attempts: (t.attempts || 0) + 1,
+      updatedAt: now,
+    })) as unknown as TaskRun[]);
+    useScheduleStore.getState().setCollectRequest({ platforms, runIds: targets.map((t) => t.id) });
+    addLog('info', `已请求继续采集 ${targets.length} 个未完成搜索组合`);
+    message.success(`已开始采集 ${targets.length} 个未完成组合`);
+    setRoute('workbench');
+  };
+
   return (
     <div className="page">
       <div className="page-head">
@@ -410,9 +534,145 @@ export default function Tasks() {
             )}
           </div>
           <div className="task-list-scrollable">
-            {taskRuns.map((t) => {
+            {collectBatches.map((b) => {
+              const expanded = expandedBatchKeys.includes(b.key);
+              const bMeta = batchStatusMeta(b);
+              const childIds = b.runs.map((r) => r.id).filter((id) => deletableTaskIds.includes(id));
+              const selectedInBatch = childIds.filter((id) => selectedTaskIdSet.has(id)).length;
+              const unfinished = b.runs.filter(
+                (r) => r.status === 'failed' || r.status === 'skipped' || r.status === 'ignored',
+              );
+              const filter = batchChildFilter[b.key] || 'issues';
+              const activeCount = b.running + b.queued;
+              const runningChild = b.runs.find((r) => r.status === 'running');
+              const issueCount = b.runs.filter((r) => r.status !== 'success').length;
+              const childList = b.runs.filter((r) => {
+                if (filter === 'all') return true;
+                if (filter === 'active') return r.status === 'running' || r.status === 'queued';
+                return r.status !== 'success';
+              });
+              return (
+                <div key={b.key} className="task-row" style={{ flexWrap: 'wrap' }}>
+                  <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, flex: '1 1 auto', minWidth: 260 }}>
+                    <Checkbox
+                      checked={childIds.length > 0 && selectedInBatch >= childIds.length}
+                      indeterminate={selectedInBatch > 0 && selectedInBatch < childIds.length}
+                      disabled={childIds.length === 0}
+                      onChange={(e) => toggleBatchSelected(b, e.target.checked)}
+                      style={{ marginTop: 3, flex: '0 0 auto' }}
+                    />
+                    <div style={{ minWidth: 0 }}>
+                      <Text strong style={{ fontSize: 14 }}>{b.title}</Text>
+                      <Tag color="geekblue" style={{ marginLeft: 6, margin: 0, transform: 'translateY(-1px)' }}>采集批次</Tag>
+                      <Tag color={bMeta.color} style={{ marginLeft: 6, margin: 0, transform: 'translateY(-1px)' }}>{bMeta.label}</Tag>
+                      <Text type="secondary" style={{ fontSize: 12, display: 'block' }}>
+                        搜索组合 {b.total} 个 · 已完成 {b.done} · 失败 {b.failed} · 进行中 {b.running}
+                        {b.queued ? ` · 排队 ${b.queued}` : ''}{b.skipped ? ` · 已跳过 ${b.skipped}` : ''}
+                      </Text>
+                      <Text type="secondary" style={{ fontSize: 12, display: 'block' }}>
+                        方向：{b.directions.length ? b.directions.join(' / ') : '—'}
+                      </Text>
+                      {runningChild ? (
+                        <Text type="secondary" style={{ fontSize: 12, display: 'block' }}>
+                          正在采集：{runningChild.directionName || '采集'} · {runningChild.keyword || '随机推荐'}（
+                          {runningChild.location || '全国'}）· {runningChild.stageLabel || '采集中'} ·{' '}
+                          {Math.round(runningChild.progress || 0)}%
+                        </Text>
+                      ) : null}
+                    </div>
+                  </div>
+                  <div style={{ flex: 1, maxWidth: 320 }}>
+                    {/* 整批实时进度：所有子组合实时进度的均值（进行中的组合按各自当前 % 计入） */}
+                    <Progress
+                      percent={b.percent}
+                      size="small"
+                      format={(p) => `${(Number(p) || 0).toFixed(1)}%`}
+                      strokeColor={{ from: '#14b8a6', to: '#0d9488' }}
+                    />
+                    <Text type="secondary" style={{ fontSize: 12 }}>
+                      整批实时进度 · 已结束 {b.done + b.failed + b.skipped}/{b.total}
+                      {runningChild ? ` · 当前单项 ${Math.round(runningChild.progress || 0)}%` : ''}
+                    </Text>
+                  </div>
+                  <div className="task-row-actions">
+                    <Button size="small" onClick={() => toggleBatchExpanded(b.key)}>
+                      {expanded ? '收起' : '展开'}
+                    </Button>
+                    {unfinished.length > 0 && (
+                      <Button
+                        size="small"
+                        type="primary"
+                        ghost
+                        icon={<CaretRightOutlined />}
+                        className="btn-uniform"
+                        onClick={() => onRetryCollectRuns(unfinished)}
+                      >
+                        继续未完成 ({unfinished.length})
+                      </Button>
+                    )}
+                    <Popconfirm
+                      title={`删除该采集批次（${b.total} 个搜索组合）？`}
+                      description="仅移除这些采集任务记录，不影响已采集的岗位与投递进度。"
+                      okText="确认删除"
+                      cancelText="取消"
+                      okButtonProps={{ danger: true }}
+                      onConfirm={() => onDeleteBatch(b)}
+                    >
+                      <Button size="small" danger icon={<DeleteOutlined />} className="btn-uniform">删除批次</Button>
+                    </Popconfirm>
+                  </div>
+                  {expanded && (
+                    <div style={{ flexBasis: '100%', marginTop: 4 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+                        <Segmented
+                          size="small"
+                          value={filter}
+                          onChange={(v) => setBatchChildFilter((prev) => ({ ...prev, [b.key]: v as ChildFilter }))}
+                          options={[
+                            { label: `未完成/失败 (${issueCount})`, value: 'issues' },
+                            { label: `进行中/排队 (${activeCount})`, value: 'active' },
+                            { label: `全部 (${b.total})`, value: 'all' },
+                          ]}
+                        />
+                      </div>
+                      {childList.length === 0 ? (
+                        <Text type="secondary" style={{ fontSize: 12 }}>该筛选下暂无搜索组合</Text>
+                      ) : (
+                        <div className="task-batch-children">
+                          {childList.map((t) => {
+                            const cMeta = childStatusMeta(t);
+                            return (
+                              <div key={t.id} className="task-batch-child">
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                  <Tag color={cMeta.color} style={{ margin: 0 }}>{cMeta.label}</Tag>
+                                  <Text strong style={{ fontSize: 13 }}>
+                                    {t.directionName || '搜索采集'} · {t.keyword || '随机推荐'}
+                                  </Text>
+                                  <Text type="secondary" style={{ fontSize: 12 }}>
+                                    城市：{t.location || '全国'} · 求职类型：{t.employmentType || '不限'}
+                                  </Text>
+                                </div>
+                                <div style={{ marginTop: 3 }}>
+                                  {/* 单项实时进度：该搜索组合自身的采集进度（0%→100%，与批次总进度互相独立） */}
+                                  <Progress percent={Math.round(t.progress || 0)} size="small" />
+                                  <Text type="secondary" style={{ fontSize: 12 }}>本项进度：{t.stageLabel || ''}</Text>
+                                  {t.error ? (
+                                    <Text type="danger" style={{ fontSize: 12, display: 'block' }}>⚠ {t.error}</Text>
+                                  ) : null}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+
+            {deliveryTaskRuns.map((t) => {
               const meta = taskStatusMeta(t);
-              const isCollectTask = String(t.id || '').startsWith('cr_');
               const deletable = isTaskDeletable(t);
               return (
                 <div key={t.id} className="task-row">
@@ -424,12 +684,12 @@ export default function Tasks() {
                       style={{ marginTop: 3, flex: '0 0 auto' }}
                     />
                     <div style={{ minWidth: 0 }}>
-                      <Text strong style={{ fontSize: 14 }}>{t.directionName || (isCollectTask ? '搜索采集' : '投递任务')}</Text>
+                      <Text strong style={{ fontSize: 14 }}>{t.directionName || '投递任务'}</Text>
                       <Tag
-                        color={isCollectTask ? 'geekblue' : 'default'}
+                        color="default"
                         style={{ marginLeft: 6, margin: 0, transform: 'translateY(-1px)' }}
                       >
-                        {isCollectTask ? '采集任务' : '投递任务'}
+                        投递任务
                       </Tag>
                       <Text type="secondary" style={{ fontSize: 12, display: 'block' }}>
                         关键词：{t.keyword}{t.location ? ` · 城市：${t.location}` : ''}

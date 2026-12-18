@@ -102,6 +102,8 @@ interface DataState {
   removePendingMany: (ids: string[]) => void;
 
   upsertTaskRun: (run: TaskRun) => void;
+  /** 批量写入/更新任务（一次全量采集预登记全部搜索组合时用，避免 N 次持久化） */
+  upsertTaskRunsMany: (runs: TaskRun[]) => void;
   updateTaskRun: (id: string, patch: Partial<TaskRun>) => void;
   setTaskRuns: (runs: TaskRun[]) => void;
   /** 删除单条任务（仅移除该卡片，不动其它任务与岗位记录） */
@@ -226,6 +228,23 @@ export const useDataStore = create<DataState>()(
         set((s) => {
           const exists = s.taskRuns.some((r) => r.id === run.id);
           return { taskRuns: exists ? s.taskRuns.map((r) => (r.id === run.id ? { ...r, ...run } : r)) : [run, ...s.taskRuns] };
+        }),
+      upsertTaskRunsMany: (runs) =>
+        set((s) => {
+          if (!Array.isArray(runs) || !runs.length) return s;
+          const existingIds = new Set(s.taskRuns.map((r) => r.id));
+          const updates = new Map<string, TaskRun>();
+          const fresh: TaskRun[] = [];
+          for (const r of runs) {
+            if (!r?.id) continue;
+            if (existingIds.has(r.id)) updates.set(r.id, r);
+            else fresh.push(r);
+          }
+          const merged = s.taskRuns.map((r) => {
+            const u = updates.get(r.id);
+            return u ? { ...r, ...u } : r;
+          });
+          return { taskRuns: [...fresh, ...merged] };
         }),
       updateTaskRun: (id, patch) =>
         set((s) => ({ taskRuns: s.taskRuns.map((r) => (r.id === id ? { ...r, ...patch } : r)) })),

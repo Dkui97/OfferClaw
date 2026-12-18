@@ -197,6 +197,73 @@ const collectRunId = (platform: JobPlatform, item: { keyword?: string; location?
     .join('_')}`;
 const isCollectRunId = (id: string): boolean => String(id || '').startsWith(COLLECT_RUN_PREFIX);
 
+/** 一次全量采集的批次 ID（形如 cb_<platform>_<启动时间戳>，任务进度页据此聚合展示） */
+const newCollectBatchId = (platform: JobPlatform): string => `cb_${platform}_${Date.now()}`;
+
+// 采集单组合实时进度写入：任务页子项进度条随页内事件（列表就绪 / 逐卡滚动 / 点击 / 完成）实时推进。
+// 节流 500ms 且只前进不后退，避免高频回传把 200+ 任务卡持久化写爆。
+const collectProgressMarks = new Map<string, { at: number; pct: number }>();
+function writeCollectRunProgress(runId: string, pct: number, stageLabel?: string, force = false): void {
+  if (!runId) return;
+  const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+  const now = Date.now();
+  const mark = collectProgressMarks.get(runId);
+  if (!force && mark && (now - mark.at < 500 || clamped <= mark.pct)) return;
+  collectProgressMarks.set(runId, { at: now, pct: clamped });
+  useDataStore.getState().updateTaskRun(runId, {
+    progress: clamped,
+    ...(stageLabel ? { stageLabel } : {}),
+  });
+}
+
+/** 全量采集开头先把本次队列的全部搜索组合按「排队中」登记到同一批次，任务页可立即显示 0/N 总进度。 */
+function registerCollectBatch(
+  platform: JobPlatform,
+  queue: Array<{
+    directionId?: string;
+    directionName?: string;
+    directionPriority?: number;
+    directionScore?: number;
+    keyword?: string;
+    location?: string;
+    employmentType?: string;
+  }>,
+  batchId: string,
+): void {
+  const store = useDataStore.getState();
+  const now = Date.now();
+  const existingById = new Map(store.taskRuns.map((r) => [r.id, r]));
+  const runs: TaskRun[] = queue.map((item) => {
+    const id = collectRunId(platform, item);
+    const existing = existingById.get(id);
+    return {
+      ...(existing || {}),
+      id,
+      createdAt: existing?.createdAt || now,
+      directionId: item.directionId,
+      directionName: item.directionName || '采集',
+      directionPriority: item.directionPriority ?? 0,
+      directionScore: item.directionScore ?? 0,
+      keyword: item.keyword,
+      location: item.location,
+      employmentType: item.employmentType,
+      status: 'queued',
+      stage: 'queued',
+      progress: 0,
+      stageLabel: '排队中（等待执行）',
+      processed: 0,
+      discovered: 0,
+      analyzed: 0,
+      failed: 0,
+      attempts: existing?.attempts || 0,
+      error: '',
+      collectBatchId: batchId,
+      updatedAt: now,
+    } as unknown as TaskRun;
+  });
+  store.upsertTaskRunsMany(runs);
+}
+
 /**
  * 定向采集过滤（「任务进度」页点「开始/继续」重跑单个搜索组合时使用）：
  * runIds 为空/缺省 = 原样返回（整批采集）；否则只保留 runId 命中项。
@@ -405,6 +472,8 @@ export default function Workbench() {
   /** 触发风控的标签页：弹框主按钮据此把用户切到「被拦的那一页」去验滑块 */
   const riskTabRef = useRef('');
   const collectDoneResolve = useRef<(() => void) | null>(null);
+  /** 当前正在采集的搜索组合 runId（页内 collect-progress 回传时据此实时刷新该组合进度条） */
+  const activeCollectRunRef = useRef('');
   // P09：collect-progress 高频回传 → rAF 节流 setVisualItem，避免逐条进度整页重渲染
   const visualItemBufRef = useRef<{ index: number; total: number; title: string; company: string; status: string; phase: string }>({ index: 0, total: 0, title: '', company: '', status: '', phase: '' });
   const visualsRafRef = useRef<number | null>(null);
@@ -1068,6 +1137,32 @@ export default function Workbench() {
   };
 
   const onRetryAllFailed = () => {
+    // ===== 1) 采集：只重试「最新一个采集批次」里失败的搜索组合（不改动成功/进行中/已跳过的组合） =====
+    const collectRetryRuns: TaskRun[] = [];
+    let collectSkipReason = '';
+    if (visualActiveRef.current || cfxActiveRef.current) {
+      collectSkipReason = '当前有采集正在执行，采集失败组合请等本批结束后再处理';
+    } else {
+      const allCollect = useDataStore.getState().taskRuns.filter((t) => isCollectRunId(t.id));
+      const groups = new Map<string, { key: string; ts: number; runs: TaskRun[] }>();
+      for (const r of allCollect) {
+        const key = r.collectBatchId || 'legacy';
+        const g = groups.get(key);
+        if (g) g.runs.push(r);
+        else groups.set(key, { key, ts: key === 'legacy' ? 0 : (Number(key.split('_')[2]) || 0), runs: [r] });
+      }
+      let latest: { key: string; ts: number; runs: TaskRun[] } | null = null;
+      for (const g of groups.values()) {
+        if (!latest) { latest = g; continue; }
+        // 优先按批次时间戳比较；历史未分批（legacy ts=0）用它自身最近的更新时间兜底
+        const gTs = g.ts || Math.max(0, ...g.runs.map((r) => r.updatedAt || 0));
+        const lTs = latest.ts || Math.max(0, ...latest.runs.map((r) => r.updatedAt || 0));
+        if (gTs > lTs) latest = g;
+      }
+      if (latest) collectRetryRuns.push(...latest.runs.filter((r) => r.status === 'failed'));
+    }
+
+    // ===== 2) 投递：重试失败岗位（原有逻辑） =====
     // needsReview（发送结果证据不足）不参与批量重试：可能其实已经发出，重试会造成重复消息。
     // 重试上限 3 次：此前 retryCount 只增不比较，失败任务会被无限次「全部重试」反复打向平台。
     const MAX_AUTO_RETRY = 3;
@@ -1077,16 +1172,38 @@ export default function Workbench() {
     const exhausted = pending.filter(
       (p) => p.status === 'failed' && !p.riskBlocked && !p.needsReview && (p.retryCount || 0) >= MAX_AUTO_RETRY,
     ).length;
-    if (!retryable.length) {
-      message.info(exhausted
+
+    if (!retryable.length && !collectRetryRuns.length) {
+      if (collectSkipReason) message.info(collectSkipReason);
+      else message.info(exhausted
         ? `失败任务已达自动重试上限（${MAX_AUTO_RETRY} 次），请人工核对后再处理`
         : '没有可重试的失败任务（需人工核对的岗位请单独确认后再重试）');
       return;
     }
-    setPending(pending.map((p) => (eligible(p) ? { ...p, status: 'approved_queue' as const, retryCount: (p.retryCount || 0) + 1, error: '', riskBlocked: false, needsReview: false, approvedAt: Date.now() } : p)));
-    addLog('info', `已重新投递 ${retryable.length} 个失败任务${exhausted ? `（${exhausted} 个已达重试上限，未重试）` : ''}`);
-    recomputeStats();
-    startDelivery();
+
+    if (collectRetryRuns.length) {
+      const now = Date.now();
+      const patched = collectRetryRuns.map((r) => ({
+        ...r,
+        status: 'queued' as const,
+        stage: 'queued' as const,
+        stageLabel: '已加入采集队列',
+        error: '',
+        attempts: (r.attempts || 0) + 1,
+        updatedAt: now,
+      })) as unknown as TaskRun[];
+      useDataStore.getState().upsertTaskRunsMany(patched);
+      const platforms = Array.from(new Set(collectRetryRuns.map((r) => String(r.id).split('_')[1]))).filter(Boolean) as JobPlatform[];
+      useScheduleStore.getState().setCollectRequest({ platforms, runIds: collectRetryRuns.map((r) => r.id) });
+      addLog('info', `已重新采集最新采集批次的 ${collectRetryRuns.length} 个失败组合`);
+    }
+
+    if (retryable.length) {
+      setPending(pending.map((p) => (eligible(p) ? { ...p, status: 'approved_queue' as const, retryCount: (p.retryCount || 0) + 1, error: '', riskBlocked: false, needsReview: false, approvedAt: Date.now() } : p)));
+      addLog('info', `已重新投递 ${retryable.length} 个失败任务${exhausted ? `（${exhausted} 个已达重试上限，未重试）` : ''}`);
+      recomputeStats();
+      startDelivery();
+    }
   };
 
   // 包 useCallback：pauseAssist 被 handleRisk / handleDelivered 等多个 useCallback 引用，
@@ -1528,6 +1645,43 @@ export default function Workbench() {
         setVisualItem({ ...visualItemBufRef.current });
       });
     }
+    // ===== 单组合实时进度：把页内采集阶段/逐卡处理进度同步到当前搜索组合的任务卡 =====
+    // 之前只有组合开始/结束才写一次 progress（值是批次百分比 qi/N），任务页子项进度条几乎不动；
+    // 现在按阶段推进：准备 4% → 列表就绪 18% → 逐岗采集 20%~88% → 列表收尾 90% → JD 补齐 95% → 结束 100%。
+    const activeRunId = activeCollectRunRef.current;
+    if (activeRunId) {
+      const phase = String(data?.phase || '');
+      const totalCards = Math.max(0, Number(data?.total ?? 0));
+      const processedCount = Math.max(0, Number(data?.processedCount ?? 0));
+      if (phase === 'start') {
+        writeCollectRunProgress(activeRunId, 4, '准备采集…', true);
+      } else if (phase === 'dom-diag') {
+        writeCollectRunProgress(activeRunId, 6);
+      } else if (phase === 'waiting-list') {
+        writeCollectRunProgress(activeRunId, 10, '等待岗位列表渲染…');
+      } else if (phase === 'list-ready') {
+        writeCollectRunProgress(activeRunId, 18, `列表就绪（${totalCards} 卡），开始逐岗采集`, true);
+      } else if (phase === 'card-found' || phase === 'scroll' || phase === 'click' || phase === 'done') {
+        const pos = phase === 'done'
+          ? Math.max(1, processedCount)
+          : Math.max(1, Number(data?.index ?? processedCount) || 1);
+        // 平滑递增曲线：岗位数越多越接近 88%，不依赖会随滚动变化的列表总卡数
+        const pct = 20 + 68 * (pos / (pos + 12));
+        const totalText = totalCards > 0 ? ` / 列表 ${totalCards} 卡` : '';
+        const label = phase === 'done'
+          ? `已采 ${processedCount} 个岗位${totalText}`
+          : phase === 'scroll'
+            ? `滚动定位第 ${pos} 张${totalText}`
+            : phase === 'click'
+              ? `打开详情第 ${pos} 张${totalText}`
+              : `采集中（第 ${pos} 张${totalText}）`;
+        writeCollectRunProgress(activeRunId, pct, label);
+      } else if (phase === 'list-bottom') {
+        writeCollectRunProgress(activeRunId, 90, '列表加载完毕，收尾中…', true);
+      } else if (phase === 'jd-enrich-summary' || phase === 'jd-enrich-warn') {
+        writeCollectRunProgress(activeRunId, 95, '详情信息补齐完成', true);
+      }
+    }
     // ===== 采集动作预算（账号级共享）=====
     // 采一个岗位 = 滚动 + 高亮 + 点击展开 + 1~2 次详情请求，必须计入与投递**同一份**预算
     // （见 deliveryThrottle.ts 头注释：任何引擎都不得自建 pacer，否则账号级上限直接翻倍）。
@@ -1671,7 +1825,7 @@ export default function Workbench() {
       discovered: 0,
       analyzed: 0,
       failed: 0,
-      attempts: 0,
+      attempts: existing?.attempts || 0,
       error: '',
       ...base,
       ...patch,
@@ -1751,6 +1905,8 @@ export default function Workbench() {
       addLog('info', `定向重新采集（${platformLabel(platform)}）：仅执行指定的 ${queue.length} 个搜索组合（不走全量队列）`);
     } else {
       addLog('info', formatCollectQueueSummary(platform, directionPlan, config, queue.length));
+      // 先按本次队列把全部组合登记到同一个采集批次（queued），任务进度页聚合显示 0/N 总进度
+      registerCollectBatch(platform, queue, newCollectBatchId(platform));
     }
 
     // BOSS 城市码校验（非 BOSS 平台的城市码由 platformUrls.ts 各自解析并直接进 URL，此处不适用）
@@ -1934,12 +2090,14 @@ export default function Workbench() {
         location: item.location,
         employmentType: item.employmentType,
       };
-      const comboProgress = Math.round((qi / queue.length) * 100);
+      // 切换当前采集组合：重置实时进度标记，进度条从 2% 起跑（页内事件回传继续推进）
+      activeCollectRunRef.current = runId;
+      collectProgressMarks.delete(runId);
       markCollectRun(runId, baseRun, {
         status: 'running',
         stage: 'queued',
         stageLabel: `搜索页加载中（${qi + 1}/${queue.length}）`,
-        progress: comboProgress,
+        progress: 2,
       });
 
       // 先跳转到搜索页链接，等 preload 就绪 + 加载遮罩消失（页面真正可注入）
@@ -1956,8 +2114,10 @@ export default function Workbench() {
           stage: 'failed',
           stageLabel: '未登录，无法采集',
           error: '未登录或登录态已失效：请先在内置浏览器登录该平台后再采集',
-          progress: Math.round(((qi + 1) / queue.length) * 100),
+          progress: 100,
         });
+        activeCollectRunRef.current = '';
+        collectProgressMarks.delete(runId);
         alertCollectIssue(
           'login',
           '采集已中断：需要登录 / 验证',
@@ -1991,8 +2151,10 @@ export default function Workbench() {
           stage: 'failed',
           stageLabel: '搜索页加载超时',
           error: `搜索页加载超时（${Math.round(pageTimeoutMs / 1000)}s × 2 次）；${probeDiag}`,
-          progress: Math.round(((qi + 1) / queue.length) * 100),
+          progress: 100,
         });
+        activeCollectRunRef.current = '';
+        collectProgressMarks.delete(runId);
         alertCollectIssue(
           'page-timeout',
           '采集页面加载失败',
@@ -2005,12 +2167,8 @@ export default function Workbench() {
       if (!visualActiveRef.current) break;
 
       const before = ingestedSeenRef.current.size;
-      markCollectRun(runId, baseRun, {
-        status: 'running',
-        stage: 'queued',
-        stageLabel: `采集中（${qi + 1}/${queue.length}）`,
-        progress: comboProgress,
-      });
+      // 页面已就绪：进度推进到 12%，随后由页内 list-ready / 逐卡事件持续更新
+      writeCollectRunProgress(runId, 12, `页面就绪，准备采集（${qi + 1}/${queue.length}）`, true);
       // 列表首屏等待上限同步跟随「搜索页加载等待上限」，避免页面已就绪但列表仍在渲染时被提前判空
       // 接入设置约束：listAutoScroll（是否自动下拉加载更多，false=只采首屏可见卡）、
       //   listScrollRounds（每批下拉轮数上限，0=滚到物理底部/连续空轮停止）、
@@ -2026,17 +2184,21 @@ export default function Workbench() {
         platform,
       });
       const got = Math.max(0, ingestedSeenRef.current.size - before);
-      if (!visualActiveRef.current) break;
+      if (!visualActiveRef.current) { activeCollectRunRef.current = ''; break; }
+      writeCollectRunProgress(runId, 98, '本组合采集完成，整理结果…', true);
       markCollectRun(runId, baseRun, {
         status: 'success',
         stage: 'success',
         stageLabel: got > 0 ? `已完成，采集 ${got} 个岗位` : '已完成（无新增岗位）',
         processed: got,
         discovered: got,
-        progress: Math.round(((qi + 1) / queue.length) * 100),
+        progress: 100,
       });
+      activeCollectRunRef.current = '';
+      collectProgressMarks.delete(runId);
       await visualWait(800);
     }
+    activeCollectRunRef.current = '';
     const wasStopped = !visualActiveRef.current;
     // 用户停止：本批仍在「采集中」的采集任务收口为「已跳过」，避免任务进度页停留在进行中
     if (wasStopped) settleCollectRuns(batchRunIds, '已停止（未完成）');
@@ -2119,6 +2281,8 @@ export default function Workbench() {
       addLog('info', `定向重新采集（${pfLabel}）：仅执行指定的 ${queue.length} 个搜索组合（不走全量队列）`);
     } else {
       addLog('info', formatCollectQueueSummary(platform, directionPlan, config, queue.length));
+      // 同样按批次预登记全部组合，任务进度页与可视化采集口径一致
+      registerCollectBatch(platform, queue, newCollectBatchId(platform));
     }
 
     cfxActiveRef.current = true;
@@ -2158,12 +2322,14 @@ export default function Workbench() {
         location: item.location,
         employmentType: item.employmentType,
       };
-      const comboProgress = Math.round((qi / queue.length) * 100);
+      // 切换当前采集组合：重置实时进度标记，进度条从 5% 起跑
+      activeCollectRunRef.current = runId;
+      collectProgressMarks.delete(runId);
       markCollectRun(runId, baseRun, {
         status: 'running',
         stage: 'queued',
         stageLabel: `隐身采集中（${qi + 1}/${queue.length}）`,
-        progress: comboProgress,
+        progress: 5,
       });
       lastCode = null; // 每组重置：故障范围判定与 catch 兜底只看本组结果，避免沿用上一组残留码
       try {
@@ -2176,14 +2342,17 @@ export default function Workbench() {
             status: 'success',
             stage: 'success',
             stageLabel: '断点续采跳过（近期已采过）',
-            progress: Math.round(((qi + 1) / queue.length) * 100),
+            progress: 100,
           });
         } else if (result.ok && result.jobs?.length) {
+          writeCollectRunProgress(runId, 80, `搜索完成（${result.jobs.length} 个岗位），开始入库…`, true);
           let added = 0;
-          for (const j of result.jobs) {
+          for (let ji = 0; ji < result.jobs.length; ji += 1) {
+            const j = result.jobs[ji];
             if (!cfxActiveRef.current) break;
             const ingested = await ingestJob(camoufoxJobToMeta(j, platform));
             if (ingested) added += 1;
+            writeCollectRunProgress(runId, 80 + 18 * ((ji + 1) / result.jobs.length), `入库中（${ji + 1}/${result.jobs.length}）`);
             await sleep(600 + Math.random() * 900);
           }
           collectedCount += added;
@@ -2194,7 +2363,7 @@ export default function Workbench() {
             stageLabel: `已完成，入库 ${added} 个岗位`,
             processed: added,
             discovered: added,
-            progress: Math.round(((qi + 1) / queue.length) * 100),
+            progress: 100,
           });
         } else {
           lastCode = result.code ?? null;
@@ -2208,7 +2377,7 @@ export default function Workbench() {
             addLog('error', `隐身采集命中风控码 ${lastCode}（「${keywordLabel(item.keyword)}」）：${result.message || ''}`);
             markCollectRun(runId, baseRun, {
               status: 'failed', stage: 'failed', stageLabel: `风控码 ${lastCode}`, error: errMsg,
-              progress: Math.round(((qi + 1) / queue.length) * 100),
+              progress: 100,
             });
             handleRisk(lastCode, `隐身采集命中风控码 ${lastCode}：${errMsg}`, { deferPending: true });
             break;
@@ -2217,7 +2386,7 @@ export default function Workbench() {
             addLog('error', `隐身采集命中环境异常码 ${lastCode}（「${keywordLabel(item.keyword)}」）：${result.message || ''}。请先到「设置 → Camoufox 隐身引擎」扫码登录后再试。`);
             markCollectRun(runId, baseRun, {
               status: 'failed', stage: 'failed', stageLabel: `环境异常码 ${lastCode}`, error: errMsg,
-              progress: Math.round(((qi + 1) / queue.length) * 100),
+              progress: 100,
             });
             handleRisk(lastCode, `隐身采集命中环境异常码 ${lastCode}：${errMsg}`, { deferPending: true });
             break;
@@ -2225,17 +2394,19 @@ export default function Workbench() {
           addLog('warn', `隐身搜索「${keywordLabel(item.keyword)}」返回空：${errMsg}`);
           markCollectRun(runId, baseRun, {
             status: 'success', stage: 'success', stageLabel: `已完成（无岗位：${errMsg.slice(0, 20)}）`,
-            progress: Math.round(((qi + 1) / queue.length) * 100),
+            progress: 100,
           });
         }
       } catch (e: any) {
         addLog('error', `隐身搜索「${keywordLabel(item.keyword)}」失败：${e?.message || e}`);
         markCollectRun(runId, baseRun, {
           status: 'failed', stage: 'failed', stageLabel: '隐身搜索失败', error: String(e?.message || e),
-          progress: Math.round(((qi + 1) / queue.length) * 100),
+          progress: 100,
         });
         if (isCamoufoxStopCode(lastCode)) { queueAborted = true; break; }
       }
+      activeCollectRunRef.current = '';
+      collectProgressMarks.delete(runId);
       if (cfxActiveRef.current) await sleep(1500 + Math.random() * 1000);
     }
     // 用户停止 / 风控中断：未收尾的采集任务统一收口为「已跳过」
@@ -3050,6 +3221,26 @@ export default function Workbench() {
   const collectRunActive = collectRuns.filter((t) => t.status === 'running').length;
   const collectRunDone = collectRuns.filter((t) => t.status === 'success').length;
   const collectRunFailed = collectRuns.filter((t) => t.status === 'failed').length;
+  const collectRunQueued = collectRuns.filter((t) => t.status === 'queued').length;
+  const collectRunSkipped = collectRuns.filter((t) => t.status === 'skipped' || t.status === 'ignored').length;
+  // 最新一个采集批次里的失败组合数（用于决定是否展示「重试失败任务」按钮）
+  const latestCollectFailedCount = useMemo(() => {
+    if (!collectRuns.length) return 0;
+    const groups = new Map<string, { ts: number; runs: TaskRun[] }>();
+    for (const r of collectRuns) {
+      const key = r.collectBatchId || 'legacy';
+      const g = groups.get(key);
+      if (g) g.runs.push(r);
+      else groups.set(key, { ts: key === 'legacy' ? 0 : (Number(key.split('_')[2]) || 0), runs: [r] });
+    }
+    let latest: { ts: number; runs: TaskRun[] } | null = null;
+    for (const g of groups.values()) {
+      const gTs = g.ts || Math.max(0, ...g.runs.map((r) => r.updatedAt || 0));
+      const lTs = latest ? latest.ts || Math.max(0, ...latest.runs.map((r) => r.updatedAt || 0)) : -1;
+      if (!latest || gTs > lTs) latest = g;
+    }
+    return latest ? latest.runs.filter((r) => r.status === 'failed').length : 0;
+  }, [collectRuns]);
 
   // 分区统计（去重口径，互不重叠，合计=下方岗位列表总数）：
   //   搜索中 = 正在采集；待确认 = 待人工确认岗位；待投递 = 已确认等待投递；投递中 = 投递流程进行中；已完成 = 投递成功；失败 = 投递失败
@@ -3318,13 +3509,32 @@ export default function Workbench() {
               style={{ marginTop: 8, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}
             >
               <Tag
-                color={collectRunActive ? 'processing' : collectRunFailed ? 'error' : 'success'}
+                color={
+                  collecting || collectRunActive > 0 || collectRunQueued > 0
+                    ? 'processing'
+                    : collectRunFailed > 0
+                      ? 'error'
+                      : collectRunSkipped > 0
+                        ? 'warning'
+                        : 'success'
+                }
                 style={{ margin: 0 }}
               >
-                采集任务 {collectRunActive ? `进行中 ${collectRunActive}` : collectRunFailed ? `失败 ${collectRunFailed}` : '已完成'}
+                采集任务{' '}
+                {collecting || collectRunActive > 0
+                  ? `进行中 ${Math.max(collectRunActive, collecting ? 1 : 0)}`
+                  : collectRunQueued > 0
+                    ? `排队中 ${collectRunQueued}`
+                    : collectRunFailed > 0
+                      ? `失败 ${collectRunFailed}`
+                      : collectRunSkipped > 0
+                        ? `未完成 ${collectRunSkipped}`
+                        : '已完成'}
               </Tag>
               <Text type="secondary" style={{ fontSize: 12 }}>
                 共 {collectRuns.length} 个搜索组合 · 已完成 {collectRunDone} · 失败 {collectRunFailed}
+                {collectRunQueued > 0 ? ` · 排队 ${collectRunQueued}` : ''}
+                {collectRunSkipped > 0 ? ` · 已跳过 ${collectRunSkipped}` : ''}
               </Text>
               <Button size="small" type="link" style={{ padding: 0 }} onClick={() => setRoute('tasks')}>
                 查看任务进度
@@ -3332,9 +3542,11 @@ export default function Workbench() {
             </div>
           )}
 
-          {deliveryFailedCount > 0 && (
+          {(deliveryFailedCount > 0 || latestCollectFailedCount > 0) && (
             <div style={{ marginTop: 8 }}>
-              <Button size="small" icon={<ReloadOutlined />} onClick={onRetryAllFailed}>全部重试失败任务</Button>
+              <Button size="small" icon={<ReloadOutlined />} onClick={onRetryAllFailed}>
+                重试失败任务{latestCollectFailedCount > 0 ? `（最新采集批次 ${latestCollectFailedCount} 个失败组合）` : ''}
+              </Button>
             </div>
           )}
 

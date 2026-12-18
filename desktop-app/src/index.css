@@ -3436,6 +3436,20 @@ html[data-theme='dark'] .job-fit-tag {
   margin-bottom: 8px;
 }
 
+/* 采集批次卡展开后的子组合明细（只读展示，重试/删除统一在批次主卡操作） */
+.task-batch-children {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+}
+
+.task-batch-child {
+  padding: 8px 10px;
+  background: var(--hover-bg);
+  border-radius: 6px;
+}
+
 /* 执行任务列表右侧操作区：状态标签 + 开始/继续 + 删除（等宽紧凑、不换行） */
 .task-row-actions {
   display: flex;
