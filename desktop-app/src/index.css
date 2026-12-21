@@ -841,6 +841,18 @@ html.is-panel-resizing .side-rail { transition: none !important; }
   visibility: hidden !important;
   pointer-events: none !important;
 }
+/* 折叠态兜底：`.workbench-right.is-collapsed *`（2 个类 + 通配 = (0,2,0)）与
+   `.browser-pane.is-active`（(0,2,0)，且声明在文件更后面）特异性打平后由后者胜出，
+   激活标签页会被重新置为 visibility:visible / pointer-events:auto —— 折叠面板本身无背景、
+   子元素又全部隐藏，视觉上「看不见」，却会在折叠前冻结宽度（--wb-detail-freeze-w）的右侧区域
+   形成一个透明命中层，吞掉中栏任务卡右侧（打开/面试/跳过/删除、搜索采集等）的点击。
+   这里用更高特异性 (0,3,0) 显式压过 `.browser-pane.is-active`（与后台态兜底同口径）。 */
+.workbench-right.is-collapsed .browser-pane,
+.workbench-right.is-collapsed .browser-pane.is-active,
+.workbench-right.is-collapsed webview {
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
 .workbench.is-detail-collapsed .workbench-center:not(.is-collapsed) {
   width: auto !important;
   flex: 1 1 auto !important;
