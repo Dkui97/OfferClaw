@@ -1,6 +1,6 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Button, notification } from 'antd';
-import { useAppStore } from './store/useAppStore';
+import { LAYOUT_LIMITS, useAppStore } from './store/useAppStore';
 import { cssVars } from './theme';
 import { useTheme } from './context/ThemeContext';
 import { bridgeStatus } from './lib/bridgeClient';
@@ -15,6 +15,7 @@ import { consumeLegacyBatchDelivery, useSettingsStore } from './store/useSetting
 import { restoreFromLocalBackup, startLocalBackup } from './lib/localBackup';
 import { syncTargetLocationsOnStart } from './lib/bossclaw/targetLocationSync';
 import Sidebar from './components/Sidebar';
+import PanelResizer from './components/PanelResizer';
 import StatusBar from './components/StatusBar';
 import TitleBar from './components/TitleBar';
 import { ErrorBoundary, SkeletonCard } from './components/feedback';
@@ -280,6 +281,75 @@ export default function App() {
 
   const isWorkbench = activeRoute === 'workbench';
 
+  // ===== 三栏自由布局（2026-12-21）：只改前端展示，不触碰任何任务执行状态 =====
+  // 侧栏宽度走 CSS 变量 --nav-w（写在 .workspace 上）：拖拽期间直接改变量、松手才提交 store，
+  // 避免每帧 setState 触发整树重渲染；变量不绑进 JSX style，防止拖拽中途被重渲染覆盖。
+  const navMaximized = useAppStore((s) => s.panelMaximized === 'nav');
+  const navWidth = useAppStore((s) => s.navWidth);
+  const workspaceRef = useRef<HTMLDivElement>(null);
+  const navDragRef = useRef<{ startX: number; startW: number; lastW: number; rawW: number } | null>(null);
+
+  useLayoutEffect(() => {
+    workspaceRef.current?.style.setProperty('--nav-w', `${navWidth}px`);
+  }, [navWidth]);
+
+  // Esc 退出任意面板最大化（用 getState 读取，不订阅状态，避免布局切换导致 App 整体重渲染）
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      const st = useAppStore.getState();
+      if (st.panelMaximized) st.setPanelMaximized(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  const handleNavResizeStart = useCallback((clientX: number) => {
+    const st = useAppStore.getState();
+    const wasCollapsed = st.sidebarCollapsed;
+    // 折叠态下拖分隔条 = 直接展开并把宽度接上鼠标
+    if (wasCollapsed) st.setSidebarCollapsed(false);
+    const rail = workspaceRef.current?.querySelector<HTMLElement>('.side-rail');
+    const startW = wasCollapsed ? st.navWidth : (rail?.getBoundingClientRect().width ?? st.navWidth);
+    navDragRef.current = { startX: clientX, startW, lastW: Math.round(startW), rawW: Math.round(startW) };
+  }, []);
+
+  const handleNavResize = useCallback((clientX: number) => {
+    const ws = workspaceRef.current;
+    const d = navDragRef.current;
+    if (!ws || !d) return;
+    const raw = d.startW + (clientX - d.startX);
+    d.rawW = Math.round(raw);
+    // 拖到展开下限以下：实时预览「仅图标」折叠态（class 由 CSS 强制 60px），松手即正式折叠
+    ws.querySelector('.side-rail')?.classList.toggle('is-collapsed', raw < LAYOUT_LIMITS.navMin);
+    const w = Math.round(Math.min(Math.max(raw, LAYOUT_LIMITS.navMin), LAYOUT_LIMITS.navMax));
+    d.lastW = w;
+    ws.style.setProperty('--nav-w', `${w}px`);
+  }, []);
+
+  const handleNavResizeEnd = useCallback(() => {
+    const d = navDragRef.current;
+    navDragRef.current = null;
+    if (!d) return;
+    const st = useAppStore.getState();
+    const rail = workspaceRef.current?.querySelector<HTMLElement>('.side-rail');
+    if (d.rawW < LAYOUT_LIMITS.navMin) {
+      // 拖到最窄 → 吸附为「仅图标」折叠态（展开宽度回到最小值，避免下次展开还是窄条）
+      rail?.classList.add('is-collapsed');
+      st.setNavWidth(LAYOUT_LIMITS.navMin);
+      st.setSidebarCollapsed(true);
+    } else {
+      // 拖回展开区间：清掉预览态并提交宽度
+      rail?.classList.remove('is-collapsed');
+      st.setSidebarCollapsed(false);
+      st.setNavWidth(d.lastW);
+    }
+  }, []);
+
+  const handleNavResizeReset = useCallback(() => {
+    useAppStore.getState().toggleSidebarCollapsed();
+  }, []);
+
   // 「首进常驻」：记录已访问过的非工作台页面（初始为 home），
   // 已访问页面保持挂载、用 CSS 显隐切换，避免每次切回都整体重挂载导致卡顿。
   const [visited, setVisited] = useState<Record<string, boolean>>({ home: true });
@@ -301,8 +371,19 @@ export default function App() {
   return (
     <div className="app-shell">
       <TitleBar />
-      <div className="workspace">
+      <div className={'workspace' + (navMaximized ? ' is-nav-maximized' : '')} ref={workspaceRef}>
         <Sidebar />
+        {/* 侧栏 / 主舞台之间的可拖拽分隔条（全屏导航时隐藏） */}
+        {!navMaximized && (
+          <PanelResizer
+            className="nav-resizer"
+            ariaLabel="调整导航栏宽度"
+            onDragStart={handleNavResizeStart}
+            onDrag={handleNavResize}
+            onDragEnd={handleNavResizeEnd}
+            onDoubleClick={handleNavResizeReset}
+          />
+        )}
         <main className={'main-stage' + (isWorkbench ? ' main-stage--full' : '')}>
           {/* 工作台常驻宿主：active 时全屏显示；切换其它模块时隐藏但保持挂载，
               使「搜索采集 / 自动投递 / 内置浏览器」在后台继续运行（webview 不被销毁）。

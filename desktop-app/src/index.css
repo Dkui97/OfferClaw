@@ -98,6 +98,12 @@ body {
 
   /* 等宽字体族（数字/日志/代码统一） */
   --font-mono: SFMono-Regular, ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Consolas, monospace;
+
+  /* 三栏自由布局（2026-12-21）：面板宽度由内联 CSS 变量驱动（拖拽时只改变量不重渲染）。
+     这里给出默认值，同时作为 theme-vars 守卫的变量来源声明。 */
+  --nav-w: 200px;
+  --wb-tasks-w: 420px;
+  --wb-detail-freeze-w: 60%;
 }
 
 html[data-theme='dark'],
@@ -331,12 +337,14 @@ html[data-theme='dark'],
   display: flex;
   min-height: 0;
   overflow: hidden;
+  /* 定位锚点：导航栏全屏（.is-nav-maximized）时绝对定位铺满工作区 */
+  position: relative;
 }
 
 /* ===== 侧边栏 (Sidebar) ===== */
 .side-rail {
-  width: 200px;
-  flex: 0 0 200px;
+  width: var(--nav-w, 200px);
+  flex: 0 0 var(--nav-w, 200px);
   height: 100%;
   border-right: 1px solid var(--border);
   background: var(--rail);
@@ -618,11 +626,13 @@ html[data-theme='dark'],
   min-width: 0 !important;
   min-height: 0 !important;
   overflow: hidden !important;
+  /* 定位锚点：右栏折叠冻结 / 面板全屏（absolute 覆盖）都以本容器为基准 */
+  position: relative !important;
 }
 
 .workbench-center {
-  width: 420px !important;
-  flex: 0 0 420px !important;
+  width: var(--wb-tasks-w, 420px) !important;
+  flex: 0 0 var(--wb-tasks-w, 420px) !important;
   display: flex !important;
   flex-direction: column !important;
   height: 100% !important;
@@ -657,6 +667,306 @@ html[data-theme='dark'],
   min-height: 0 !important;
   background: var(--bg) !important;
   overflow: hidden !important;
+}
+
+/* ===== 三栏自由缩放 / 折叠 / 最大化（2026-12-21）=====
+   不变量（务必保持）：
+   · 三块面板始终挂载，绝不 display:none 隐藏含 <webview> 的面板；
+   · 折叠中栏只对普通 DOM 子项 display:none（中栏无 webview，安全）；
+   · 折叠 / 覆盖右栏时用 visibility:hidden（与 .workbench-host 后台态同机制），
+     并冻结 <webview> 尺寸，避免页面重排影响正在执行的投递 / 采集任务；
+   · 拖拽期间只改 CSS 变量（--nav-w / --wb-tasks-w），松手才提交 store，避免整页重渲染。 */
+
+/* 拖拽中：统一光标 + 全屏透明遮罩拦截 webview 的鼠标事件（否则划过 webview 会丢 pointermove） */
+html.is-panel-resizing,
+html.is-panel-resizing * {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
+html.is-panel-resizing::after {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-tooltip-top);
+  cursor: col-resize;
+}
+html.is-panel-resizing .side-rail { transition: none !important; }
+
+/* 面板分隔条（热区 6px，hover 显品牌色线 + 浮出折叠/全屏按钮） */
+.panel-resizer {
+  position: relative;
+  flex: 0 0 6px;
+  width: 6px;
+  cursor: col-resize;
+  background: transparent;
+  z-index: var(--z-raised);
+  touch-action: none;
+}
+.panel-resizer::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 2px;
+  transform: translateX(-50%);
+  background: transparent;
+  transition: background 0.15s ease;
+}
+.panel-resizer:hover::before,
+.panel-resizer:active::before {
+  background: var(--brand);
+}
+.panel-resizer:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
+.panel-resizer__grip {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 4px;
+  height: 28px;
+  transform: translate(-50%, -50%);
+  border-radius: 999px;
+  background: var(--border-strong);
+  opacity: 0.55;
+  transition: opacity 0.15s ease, background 0.15s ease;
+  pointer-events: none;
+}
+.panel-resizer:hover .panel-resizer__grip { opacity: 0; }
+.panel-resizer__tools {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 2px;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-sm);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s ease;
+}
+.panel-resizer:hover .panel-resizer__tools,
+.panel-resizer:focus-within .panel-resizer__tools {
+  opacity: 1;
+  pointer-events: auto;
+}
+.wb-resizer-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--fg-muted);
+  font-size: 11px;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.wb-resizer-btn:hover { background: var(--hover-bg); color: var(--brand); }
+.wb-resizer-divider { width: 12px; height: 1px; background: var(--border); }
+
+/* 折叠后的图标条（中栏 / 右栏共用） */
+.wb-panel-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  padding: 14px 0;
+  border: none;
+  background: var(--bg-elevated);
+  color: var(--fg-muted);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.wb-panel-rail:hover { background: var(--hover-bg); color: var(--brand); }
+.wb-panel-rail:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
+.wb-panel-rail__icon { display: inline-flex; font-size: 16px; }
+.wb-panel-rail__label {
+  writing-mode: vertical-rl;
+  text-orientation: upright;
+  letter-spacing: 0.16em;
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+}
+.wb-panel-rail__arrow { display: inline-flex; font-size: 11px; }
+.wb-panel-rail--left .wb-panel-rail__arrow { margin-top: auto; }
+.wb-panel-rail--right {
+  flex: 0 0 44px;
+  width: 44px;
+  border-left: 1px solid var(--border);
+  background: var(--bg-elevated);
+}
+.wb-panel-rail--right .wb-panel-rail__arrow { margin-bottom: auto; }
+
+/* 中栏折叠：只留 44px 图标条（内部卡片 display:none，React 状态与后台任务不受影响） */
+.workbench-center.is-collapsed {
+  width: 44px !important;
+  flex: 0 0 44px !important;
+  padding: 0 !important;
+  gap: 0 !important;
+  overflow: hidden !important;
+  border-right: 1px solid var(--border) !important;
+  background: var(--bg-elevated) !important;
+}
+.workbench-center.is-collapsed > :not(.wb-panel-rail) {
+  display: none !important;
+}
+
+/* 右栏折叠：脱离文档流、保持折叠前尺寸并隐藏（webview 不重排、不销毁）；
+   中栏随之撑满剩余空间，右边缘由 .wb-panel-rail--right 图标条补位 */
+.workbench-right.is-collapsed {
+  position: absolute !important;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: var(--wb-detail-freeze-w, 60%) !important;
+  flex: none !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+  z-index: var(--z-base) !important;
+}
+.workbench-right.is-collapsed * {
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+.workbench.is-detail-collapsed .workbench-center:not(.is-collapsed) {
+  width: auto !important;
+  flex: 1 1 auto !important;
+  min-width: 0 !important;
+}
+
+/* 面板全屏：当前面板绝对定位铺满工作台，其余面板保持原尺寸并隐藏 */
+.workbench.is-max-tasks .workbench-center,
+.workbench.is-max-detail .workbench-right {
+  position: absolute !important;
+  inset: 0 !important;
+  width: auto !important;
+  flex: none !important;
+  z-index: var(--z-local) !important;
+  border-right: none !important;
+}
+/* 任务清单全屏：右栏保持「原宽度」挂在背后（不改 webview 尺寸 → 页面不重排、任务不中断） */
+.workbench.is-max-tasks .workbench-right {
+  flex: 0 0 calc(100% - var(--wb-tasks-w, 420px) - 6px) !important;
+  width: calc(100% - var(--wb-tasks-w, 420px) - 6px) !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+  opacity: 0 !important;
+}
+.workbench.is-max-detail .workbench-center { opacity: 0 !important; }
+.workbench.is-max-tasks .workbench-right *,
+.workbench.is-max-detail .workbench-center,
+.workbench.is-max-detail .workbench-center * {
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+.workbench.is-max-tasks .panel-resizer,
+.workbench.is-max-detail .panel-resizer,
+.workbench.is-max-tasks .wb-panel-rail,
+.workbench.is-max-detail .wb-panel-rail {
+  display: none !important;
+}
+
+/* 面板全屏时的切换 / 退出浮条 */
+.wb-max-bar {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: var(--z-card-pop);
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-md);
+  opacity: 0.95;
+  transition: opacity 0.15s ease;
+}
+.wb-max-bar:hover { opacity: 1; }
+.wb-max-bar__btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--fg-muted);
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.wb-max-bar__btn:hover { background: var(--hover-bg); color: var(--fg); }
+.wb-max-bar__btn.is-active { background: var(--accent-soft); color: var(--brand); font-weight: 600; }
+.wb-max-bar__sep { width: 1px; height: 14px; margin: 0 2px; background: var(--border); }
+.wb-max-bar__kbd {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  color: var(--fg-subtle);
+  background: var(--bg);
+}
+
+/* 导航栏头部按钮组（折叠 + 全屏） */
+.rail-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+/* 折叠态（60px）只放得下一个按钮：先展开再全屏 */
+.side-rail.is-collapsed .rail-max-btn { display: none; }
+
+/* 导航栏全屏（占满工作区）：覆盖主舞台，主舞台整体隐藏（webview 后台照常运行） */
+.workspace.is-nav-maximized .side-rail {
+  position: absolute;
+  inset: 0;
+  width: auto !important;
+  flex: none !important;
+  z-index: var(--z-panel);
+  padding: 24px 28px;
+  align-items: center;
+  border-right: none;
+}
+.workspace.is-nav-maximized .side-rail .rail-header,
+.workspace.is-nav-maximized .side-rail .nav-btn,
+.workspace.is-nav-maximized .side-rail .action-status,
+.workspace.is-nav-maximized .side-rail .rail-spacer {
+  width: 100%;
+  max-width: 560px;
+}
+.workspace.is-nav-maximized .side-rail .nav-btn {
+  padding: 12px 16px;
+  font-size: 15px;
+  gap: 12px;
+}
+.workspace.is-nav-maximized .side-rail .rail-spacer { min-height: 16px; }
+.workspace.is-nav-maximized .main-stage {
+  opacity: 0 !important;
+}
+.workspace.is-nav-maximized .main-stage,
+.workspace.is-nav-maximized .main-stage * {
+  visibility: hidden !important;
+  pointer-events: none !important;
 }
 
 /* 工作台顶部 ProgressCard 统计单元格网格 */

@@ -72,6 +72,32 @@ export const NAV_ITEMS: NavItem[] = [
 export type EngineStatus = 'running' | 'stopped' | 'disconnected';
 
 /**
+ * 三栏自由布局（2026-12-21）：三块面板 = 左导航(nav) / 中任务清单(tasks) / 右详情·浏览器(detail)。
+ * 全部只改前端展示（宽度 / 折叠 / 最大化），不改任何任务执行链路。
+ */
+export type LayoutPanelKey = 'nav' | 'tasks' | 'detail';
+
+/** 布局边界（px）：store 写入前统一 clamp，避免脏持久化数据撑爆界面 */
+export const LAYOUT_LIMITS = {
+  /** 导航展开态最小 / 最大宽度 */
+  navMin: 148,
+  navMax: 360,
+  /** 导航折叠（仅图标）宽度，与 index.css `.side-rail.is-collapsed` 对齐 */
+  navCollapsed: 60,
+  /** 任务清单最小 / 最大宽度 */
+  tasksMin: 320,
+  tasksMax: 820,
+  /** 中/右栏折叠后的窄条（仅图标）宽度，与 index.css `.wb-panel-rail` 对齐 */
+  rail: 44,
+  /** 默认宽度（重置布局用） */
+  navDefault: 200,
+  tasksDefault: 420,
+} as const;
+
+const clampNum = (v: number, min: number, max: number) =>
+  Math.min(Math.max(Number.isFinite(v) ? v : min, min), max);
+
+/**
  * 侧边栏「当前动作」多源协调优先级：自动沟通(2) > 工作台投递/采集(1)。
  * 低优先级源不覆盖高优先级源（避免两者并存时互相闪烁）；
  * 高优先级源停止后由对方通过订阅自己的信号作为重跑触发来恢复文本。
@@ -98,6 +124,18 @@ interface AppState {
   /** 各平台登录态（boss/猎聘/智联/51job），运行时探测结果，不持久化；null = 检测中 */
   platformLogins: PlatformLogins;
   sidebarCollapsed: boolean;
+  /** 三栏自由缩放（持久化）：导航展开宽度 / 任务清单宽度 / 当前最大化面板 / 中右栏折叠态 */
+  navWidth: number;
+  tasksWidth: number;
+  panelMaximized: LayoutPanelKey | null;
+  tasksCollapsed: boolean;
+  detailCollapsed: boolean;
+  setNavWidth: (w: number) => void;
+  setTasksWidth: (w: number) => void;
+  setPanelMaximized: (p: LayoutPanelKey | null) => void;
+  togglePanelMaximized: (p: LayoutPanelKey) => void;
+  setTasksCollapsed: (v: boolean) => void;
+  setDetailCollapsed: (v: boolean) => void;
   /**
    * 首次启动的「请把使用说明读完」弹窗是否已处理过（看过就算，不询问是否真读完）。
    * 持久化：只在第一次启动出现一次，关掉或点「去读文档」后置 true。
@@ -158,6 +196,39 @@ export const useAppStore = create<AppState>()(
         bossLoggedIn: null,
         platformLogins: Object.fromEntries(PLATFORM_IDS.map((p) => [p, null])) as PlatformLogins,
         sidebarCollapsed: false,
+        navWidth: LAYOUT_LIMITS.navDefault,
+        tasksWidth: LAYOUT_LIMITS.tasksDefault,
+        panelMaximized: null,
+        tasksCollapsed: false,
+        detailCollapsed: false,
+        setNavWidth: (w) => set({ navWidth: Math.round(clampNum(w, LAYOUT_LIMITS.navMin, LAYOUT_LIMITS.navMax)) }),
+        setTasksWidth: (w) => set({ tasksWidth: Math.round(clampNum(w, LAYOUT_LIMITS.tasksMin, LAYOUT_LIMITS.tasksMax)) }),
+        // 最大化某面板时自动展开它自己的折叠态（最大化一个 44px 窄条没有意义）
+        setPanelMaximized: (p) =>
+          set((s) => {
+            if (s.panelMaximized === p) return s;
+            if (p === 'tasks') return { panelMaximized: p, tasksCollapsed: false };
+            if (p === 'detail') return { panelMaximized: p, detailCollapsed: false };
+            return { panelMaximized: p };
+          }),
+        togglePanelMaximized: (p) =>
+          set((s) => {
+            if (s.panelMaximized === p) return { panelMaximized: null };
+            if (p === 'tasks') return { panelMaximized: p, tasksCollapsed: false };
+            if (p === 'detail') return { panelMaximized: p, detailCollapsed: false };
+            return { panelMaximized: p };
+          }),
+        // 折叠正在最大化的面板时一并退出最大化（避免「最大化一个窄条」的错位态）
+        setTasksCollapsed: (v) =>
+          set((s) => ({
+            tasksCollapsed: v,
+            panelMaximized: v && s.panelMaximized === 'tasks' ? null : s.panelMaximized,
+          })),
+        setDetailCollapsed: (v) =>
+          set((s) => ({
+            detailCollapsed: v,
+            panelMaximized: v && s.panelMaximized === 'detail' ? null : s.panelMaximized,
+          })),
         docIntroSeen: false,
         markDocIntroSeen: () => set({ docIntroSeen: true }),
         engineStatus: 'stopped',
@@ -217,9 +288,10 @@ export const useAppStore = create<AppState>()(
       // P30：安全持久化（防 localStorage 写失败异常冒泡到渲染调用链）
       storage: createSafePersistStorage(),
       // bridgeStatus / bossLoggedIn / platformLogins / currentAction 是运行时探测结果，不能持久化：
-      // 否则上次「已连接 / 正在投递」会被带到下次启动，导致未运行时仍显示旧状态
+      // 否则上次「已连接 / 正在投递」会被带到下次启动，导致未运行时仍显示旧状态；
+      // panelMaximized 同理不持久化：上次退出时某面板处于全屏，重启后不应直接以全屏打开。
       partialize: (s) => {
-        const { bridgeStatus: _bridge, bossLoggedIn: _login, platformLogins: _pl, currentAction: _action, browserLoginRequest: _blr, pendingMockInterview: _pmi, ...rest } = s;
+        const { bridgeStatus: _bridge, bossLoggedIn: _login, platformLogins: _pl, currentAction: _action, browserLoginRequest: _blr, pendingMockInterview: _pmi, panelMaximized: _pm, ...rest } = s;
         return rest;
       },
     }

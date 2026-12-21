@@ -7,17 +7,19 @@
  * - 岗位卡片列表（wb-jobs：待确认岗位卡，批准/跳过/修正优先级等操作）
  * 右栏子模块：内置浏览器（BrowserView 多平台标签 webview，含 BOSS 等平台登录态与岗位详情页）
  */
-import { useEffect, useRef, useState, useMemo, useCallback, memo } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useMemo, useCallback, memo } from 'react';
 import { Button, Card, Empty, Progress, Tag, Typography, message, Segmented, Tooltip, Space, Select, Alert, Modal, Popconfirm } from 'antd';
 import {
   CheckOutlined, ReloadOutlined, EyeOutlined, SearchOutlined,
   StopOutlined, UndoOutlined, ThunderboltOutlined,
   PauseOutlined, CaretRightOutlined, InfoCircleOutlined, DeleteOutlined,
+  ProfileOutlined, GlobalOutlined, CompressOutlined, ExpandOutlined,
+  MenuFoldOutlined, MenuUnfoldOutlined, LeftOutlined, RightOutlined,
 } from '@ant-design/icons';
 import { useDataStore } from '@/store/useDataStore';
 import { useRuntimeLogsStore, type LogLevel } from '@/store/useRuntimeLogsStore';
 import { useSettingsStore } from '@/store/useSettingsStore';
-import { useAppStore } from '@/store/useAppStore';
+import { LAYOUT_LIMITS, useAppStore } from '@/store/useAppStore';
 import { useScheduleStore } from '@/store/useScheduleStore';
 import { notifyRiskAlert, notifyValidationPaused, showSystemDialog } from '@/lib/notify';
 import { buildRiskAlert, type RiskAlert } from '@/lib/bossclaw/riskAlert';
@@ -27,6 +29,7 @@ import {
 import { sameCollectTarget, sameCollectPath } from '@/lib/bossclaw/collectTarget';
 import { publishRisk, subscribeRisk } from '@/lib/bossclaw/riskBus';
 import BrowserView, { WebviewApi } from '@/components/BrowserView';
+import PanelResizer from '@/components/PanelResizer';
 import RiskAlertModal from '@/components/RiskAlertModal';
 import GreetingEditor from '@/components/GreetingEditor';
 import PlatformChip from '@/components/PlatformChip';
@@ -417,6 +420,93 @@ export default function Workbench() {
   const browserLoginRequest = useAppStore((s) => s.browserLoginRequest);
   const clearBrowserLogin = useAppStore((s) => s.clearBrowserLogin);
   const setRoute = useAppStore((s) => s.setRoute);
+  // ===== 三栏自由布局（2026-12-21）：中栏（任务清单）/ 右栏（详情·浏览器）可拖拽缩放、折叠、最大化 =====
+  // 只改前端展示：不卸载 Workbench / BrowserView，不重置 webview 的 src/ref；
+  // 右栏折叠时用「绝对定位 + visibility:hidden + 冻结宽度」保持 <webview> 尺寸不变，
+  // 避免页面重排影响正在执行的投递/采集任务（与 .workbench-host 后台态同机制）。
+  const tasksWidth = useAppStore((s) => s.tasksWidth);
+  const panelMaximized = useAppStore((s) => s.panelMaximized);
+  const setPanelMaximized = useAppStore((s) => s.setPanelMaximized);
+  const togglePanelMaximized = useAppStore((s) => s.togglePanelMaximized);
+  const tasksCollapsed = useAppStore((s) => s.tasksCollapsed);
+  const setTasksCollapsed = useAppStore((s) => s.setTasksCollapsed);
+  const detailCollapsed = useAppStore((s) => s.detailCollapsed);
+  const setDetailCollapsed = useAppStore((s) => s.setDetailCollapsed);
+  const workbenchRef = useRef<HTMLDivElement>(null);
+  const rightPaneRef = useRef<HTMLDivElement>(null);
+  const tasksDragRef = useRef<{ startX: number; startW: number; lastW: number } | null>(null);
+  // 右栏折叠前宽度（用于冻结 webview 尺寸，避免页面重排）
+  const rightWidthRef = useRef(0);
+
+  // 中栏宽度变量 --wb-tasks-w：拖拽期间直接改 DOM 变量，松手才提交 store（避免每帧重渲染整页）
+  useLayoutEffect(() => {
+    workbenchRef.current?.style.setProperty('--wb-tasks-w', `${tasksWidth}px`);
+  }, [tasksWidth]);
+
+  // 持续记录右栏当前宽度（折叠瞬间读取，作为冻结宽度）
+  useEffect(() => {
+    const el = rightPaneRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      if (useAppStore.getState().detailCollapsed) return;
+      const w = el.getBoundingClientRect().width;
+      if (w > 0) rightWidthRef.current = w;
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // 折叠右栏时把冻结宽度写到 --wb-detail-freeze-w（layout effect 在绘制前执行，无闪烁）
+  useLayoutEffect(() => {
+    const wb = workbenchRef.current;
+    if (!wb) return;
+    if (detailCollapsed) {
+      const fallback = Math.max(LAYOUT_LIMITS.tasksMin, Math.round(wb.clientWidth * 0.6));
+      const w = Math.round(rightWidthRef.current) || fallback;
+      wb.style.setProperty('--wb-detail-freeze-w', `${w}px`);
+    } else {
+      wb.style.removeProperty('--wb-detail-freeze-w');
+    }
+  }, [detailCollapsed]);
+
+  const handleTasksResizeStart = useCallback((clientX: number) => {
+    const wb = workbenchRef.current;
+    const st = useAppStore.getState();
+    const wasCollapsed = st.tasksCollapsed;
+    const wasDetailCollapsed = st.detailCollapsed;
+    // 折叠态 / 最大化态下拖分隔条 = 先恢复常规布局再接上鼠标
+    if (wasCollapsed) st.setTasksCollapsed(false);
+    if (wasDetailCollapsed) st.setDetailCollapsed(false);
+    if (st.panelMaximized === 'tasks') st.setPanelMaximized(null);
+    const center = wb?.querySelector<HTMLElement>('.workbench-center');
+    const startW = wasCollapsed || wasDetailCollapsed
+      ? st.tasksWidth
+      : (center?.getBoundingClientRect().width ?? st.tasksWidth);
+    tasksDragRef.current = { startX: clientX, startW, lastW: Math.round(startW) };
+  }, []);
+
+  const handleTasksResize = useCallback((clientX: number) => {
+    const wb = workbenchRef.current;
+    const d = tasksDragRef.current;
+    if (!wb || !d) return;
+    // 右栏至少留 320px（窗口过窄时以 tasksMin 兜底，绝不把中栏压成 0）
+    const maxByRoom = wb.clientWidth - LAYOUT_LIMITS.tasksMin;
+    const max = Math.max(LAYOUT_LIMITS.tasksMin, Math.min(LAYOUT_LIMITS.tasksMax, maxByRoom));
+    const raw = d.startW + (clientX - d.startX);
+    const w = Math.round(Math.min(Math.max(raw, LAYOUT_LIMITS.tasksMin), max));
+    d.lastW = w;
+    wb.style.setProperty('--wb-tasks-w', `${w}px`);
+  }, []);
+
+  const handleTasksResizeEnd = useCallback(() => {
+    const d = tasksDragRef.current;
+    tasksDragRef.current = null;
+    if (d) useAppStore.getState().setTasksWidth(d.lastW);
+  }, []);
+
+  const handleTasksResizeReset = useCallback(() => {
+    useAppStore.getState().setTasksWidth(LAYOUT_LIMITS.tasksDefault);
+  }, []);
   const directionPlan = useDataStore((s) => s.directionPlan);
   // 定时任务「采集」请求（调度器置位，常驻本组件消费后清除；携带目标平台）
   const collectRequest = useScheduleStore((s) => s.collectRequest);
@@ -3418,8 +3508,30 @@ export default function Workbench() {
   }${visualItem.title ? ` ${visualItem.title}` : ''}${visualItem.company ? ` · ${visualItem.company}` : ''}`;
 
   return (
-    <div className="workbench">
-      <div className="workbench-center">
+    <div
+      className={
+        'workbench'
+        + (panelMaximized === 'tasks' ? ' is-max-tasks' : '')
+        + (panelMaximized === 'detail' ? ' is-max-detail' : '')
+        + (tasksCollapsed ? ' is-tasks-collapsed' : '')
+        + (detailCollapsed ? ' is-detail-collapsed' : '')
+      }
+      ref={workbenchRef}
+    >
+      <div className={'workbench-center' + (tasksCollapsed ? ' is-collapsed' : '')}>
+        {tasksCollapsed && (
+          <button
+            type="button"
+            className="wb-panel-rail wb-panel-rail--left"
+            onClick={() => setTasksCollapsed(false)}
+            title="展开任务清单"
+            aria-label="展开任务清单"
+          >
+            <span className="wb-panel-rail__icon"><ProfileOutlined /></span>
+            <span className="wb-panel-rail__label">任务清单</span>
+            <span className="wb-panel-rail__arrow"><RightOutlined /></span>
+          </button>
+        )}
         <Card size="small" className="wb-progress-card" title="岗位进度"
           extra={
             <Space size={6} wrap={false} style={{ flexShrink: 0 }}>
@@ -3970,7 +4082,49 @@ export default function Workbench() {
         <LogStream />
       </div>
 
-      <div className="workbench-right">
+      {/* 中栏 / 右栏之间的可拖拽分隔条（hover 浮出折叠 / 全屏按钮；双击重置中栏宽度） */}
+      {!panelMaximized && (
+        <PanelResizer
+          className="wb-resizer"
+          ariaLabel="调整任务清单与详情面板宽度"
+          onDragStart={handleTasksResizeStart}
+          onDrag={handleTasksResize}
+          onDragEnd={handleTasksResizeEnd}
+          onDoubleClick={handleTasksResizeReset}
+        >
+          {!tasksCollapsed && (
+            <>
+              <Tooltip title="折叠任务清单（只留图标条）" placement="right" destroyTooltipOnHide>
+                <button type="button" className="wb-resizer-btn" onClick={() => setTasksCollapsed(true)} aria-label="折叠任务清单">
+                  <MenuFoldOutlined />
+                </button>
+              </Tooltip>
+              <Tooltip title="任务清单全屏" placement="right" destroyTooltipOnHide>
+                <button type="button" className="wb-resizer-btn" onClick={() => togglePanelMaximized('tasks')} aria-label="任务清单全屏">
+                  <ExpandOutlined />
+                </button>
+              </Tooltip>
+            </>
+          )}
+          {!tasksCollapsed && !detailCollapsed && <span className="wb-resizer-divider" aria-hidden />}
+          {!detailCollapsed && (
+            <>
+              <Tooltip title="详情 / 浏览器全屏" placement="left" destroyTooltipOnHide>
+                <button type="button" className="wb-resizer-btn" onClick={() => togglePanelMaximized('detail')} aria-label="详情面板全屏">
+                  <ExpandOutlined />
+                </button>
+              </Tooltip>
+              <Tooltip title="折叠详情 / 浏览器（只留图标条）" placement="left" destroyTooltipOnHide>
+                <button type="button" className="wb-resizer-btn" onClick={() => setDetailCollapsed(true)} aria-label="折叠详情面板">
+                  <MenuUnfoldOutlined />
+                </button>
+              </Tooltip>
+            </>
+          )}
+        </PanelResizer>
+      )}
+
+      <div className={'workbench-right' + (detailCollapsed ? ' is-collapsed' : '')} ref={rightPaneRef}>
         <BrowserView
           onJoinTask={onJoinTask}
           onJobExtracted={handleJobExtracted}
@@ -3983,6 +4137,45 @@ export default function Workbench() {
           overlaySuppressed={visualCollecting}
         />
       </div>
+
+      {/* 右栏折叠后的图标条（点击展开；此时右栏仍保持原尺寸挂在背后，不影响 webview 任务） */}
+      {detailCollapsed && !panelMaximized && (
+        <button
+          type="button"
+          className="wb-panel-rail wb-panel-rail--right"
+          onClick={() => setDetailCollapsed(false)}
+          title="展开详情 / 浏览器"
+          aria-label="展开详情 / 浏览器"
+        >
+          <span className="wb-panel-rail__arrow"><LeftOutlined /></span>
+          <span className="wb-panel-rail__icon"><GlobalOutlined /></span>
+          <span className="wb-panel-rail__label">详情 · 浏览器</span>
+        </button>
+      )}
+
+      {/* 面板全屏时的切换 / 退出浮条（Esc 同样可退出） */}
+      {panelMaximized && (
+        <div className="wb-max-bar" role="toolbar" aria-label="面板全屏控制">
+          <button
+            type="button"
+            className={'wb-max-bar__btn' + (panelMaximized === 'tasks' ? ' is-active' : '')}
+            onClick={() => setPanelMaximized('tasks')}
+          >
+            <ProfileOutlined /> 任务清单
+          </button>
+          <button
+            type="button"
+            className={'wb-max-bar__btn' + (panelMaximized === 'detail' ? ' is-active' : '')}
+            onClick={() => setPanelMaximized('detail')}
+          >
+            <GlobalOutlined /> 详情 · 浏览器
+          </button>
+          <span className="wb-max-bar__sep" aria-hidden />
+          <button type="button" className="wb-max-bar__btn" onClick={() => setPanelMaximized(null)}>
+            <CompressOutlined /> 退出全屏 <kbd className="wb-max-bar__kbd">Esc</kbd>
+          </button>
+        </div>
+      )}
 
       {/* 风控弹框：命中任何风控码都必须让用户看见（可能在别的页面 / 窗口已收进托盘） */}
       <RiskAlertModal

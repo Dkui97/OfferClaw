@@ -14,6 +14,8 @@ import {
   SolutionOutlined,
   MenuFoldOutlined,
   MenuUnfoldOutlined,
+  ExpandOutlined,
+  CompressOutlined,
 } from '@ant-design/icons';
 import { Tooltip } from 'antd';
 import { NAV_ITEMS, useAppStore, RouteKey } from '../store/useAppStore';
@@ -44,8 +46,12 @@ export default memo(function Sidebar() {
   const active = useAppStore((s) => s.activeRoute);
   const setRoute = useAppStore((s) => s.setRoute);
   const currentAction = useAppStore((s) => s.currentAction);
-  const collapsed = useAppStore((s) => s.sidebarCollapsed);
+  const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed);
   const toggleCollapsed = useAppStore((s) => s.toggleSidebarCollapsed);
+  // 三栏自由布局（2026-12-21）：导航栏也可全屏（占满工作区）；全屏时强制展示完整导航
+  const navMaximized = useAppStore((s) => s.panelMaximized === 'nav');
+  const toggleMaximized = useAppStore((s) => s.togglePanelMaximized);
+  const collapsed = sidebarCollapsed && !navMaximized;
 
   const actionText = currentAction.text || '等待中';
   const isActive = currentAction.source != null;
@@ -64,24 +70,40 @@ export default memo(function Sidebar() {
   };
 
   return (
-    <nav className={'side-rail' + (collapsed ? ' is-collapsed' : '')}>
+    <nav className={'side-rail' + (collapsed ? ' is-collapsed' : '') + (navMaximized ? ' is-maximized' : '')}>
       <div className="rail-header">
-        {!collapsed && <span className="rail-label">导航</span>}
-        <Tooltip
-          title={collapsed ? '展开侧边栏' : '收起侧边栏'}
-          placement="right"
-          open={collapseTooltipOpen}
-          onOpenChange={setCollapseTooltipOpen}
-          destroyTooltipOnHide
-        >
-          <button
-            className="rail-collapse-btn"
-            onClick={handleToggle}
-            aria-label={collapsed ? '展开侧边栏' : '收起侧边栏'}
-          >
-            {collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
-          </button>
-        </Tooltip>
+        {!collapsed && <span className="rail-label">{navMaximized ? '导航 · 全屏' : '导航'}</span>}
+        <div className="rail-header-actions">
+          {!navMaximized && (
+            <Tooltip
+              title={collapsed ? '展开侧边栏' : '收起侧边栏（仅图标）'}
+              placement="right"
+              open={collapseTooltipOpen}
+              onOpenChange={setCollapseTooltipOpen}
+              destroyTooltipOnHide
+            >
+              <button
+                className="rail-collapse-btn"
+                onClick={handleToggle}
+                aria-label={collapsed ? '展开侧边栏' : '收起侧边栏'}
+              >
+                {collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
+              </button>
+            </Tooltip>
+          )}
+          <Tooltip title={navMaximized ? '还原导航栏（Esc）' : '导航栏全屏'} placement="right" destroyTooltipOnHide>
+            <button
+              className="rail-collapse-btn rail-max-btn"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                toggleMaximized('nav');
+              }}
+              aria-label={navMaximized ? '还原导航栏' : '导航栏全屏'}
+            >
+              {navMaximized ? <CompressOutlined /> : <ExpandOutlined />}
+            </button>
+          </Tooltip>
+        </div>
       </div>
 
       {NAV_ITEMS.map((it) => {
