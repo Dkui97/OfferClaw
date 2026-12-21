@@ -181,6 +181,14 @@ interface Props {
 interface TabState {
   id: string;
   url: string;
+  /**
+   * 创建标签时用于 `<webview src>` 的初始 URL —— **挂载后永不变**。
+   * 铁律：`<webview src>` 绑定可变状态会在 URL 变化（did-navigate / nav IPC / BOSS 聊天页
+   * replaceState 刷新 securityId & lid）时触发 webview 内部 loadURL，打断正在进行的导航
+   * （控制台刷 ERR_ABORTED / GUEST_VIEW_MANAGER_CALL），聊天页陷入「加载→改 URL→重载」风暴，
+   * 输入框始终不出现 → 投递卡到 55s 超时。地址栏展示用可变的 url，导航只走 loadURLInTab。
+   */
+  initialUrl: string;
   title: string;
   canGoBack: boolean;
   canGoForward: boolean;
@@ -192,6 +200,7 @@ let tabSeq = 0;
 const makeTab = (url: string, title = '', kind: 'main' | 'detail' = 'main'): TabState => ({
   id: `tab_${Date.now().toString(36)}_${(tabSeq += 1).toString(36)}`,
   url,
+  initialUrl: url,
   title,
   canGoBack: false,
   canGoForward: false,
@@ -1325,7 +1334,9 @@ function BrowserViewImpl({ defaultPlatform = 'boss', onNavigate, onJoinTask, onJ
                 //   browserWhitelist.ts 白名单 + 主进程 guest setWindowOpenHandler；宿主主窗口
                 //   （mainWindow.webContents）仍保持默认沙箱。彻底收敛需把 preload 依赖打包内联，属待办。
                 webpreferences="sandbox=no, backgroundThrottling=no"
-                src={t.url}
+                // 必须用创建时固定的 initialUrl：绑定可变 t.url 会把页面自身导航
+                // （BOSS 聊天页改写 securityId/lid）变成 webview 重载 → ERR_ABORTED 死循环。
+                src={t.initialUrl}
               />
               {/* 加载中遮罩：仅在 active 标签且正在加载时可见，避免影响其他标签。
                   采集期间由 overlaySuppressed 抑制——遮罩会盖住可视化采集的滚动/高亮动画。 */}

@@ -39,6 +39,10 @@ try { console.log('BOSS-CLAW-PRELOAD-INJECTED url=' + location.href); } catch {}
 
 // ===== 基础工具 =====
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+// 当前文档实例标识：每次整页导航/新 preload 注入都会生成新值。
+// 宿主据此区分「同一文档的 URL 变化」与「页面真的重载了」——聊天页重载后可重新下发 start-apply，
+// 避免一次性重发标志（reSent）在页面二次加载后失效、导致岗位只能等到 55s 超时。
+const DOC_TOKEN = Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
 
 function notify(channel, data) {
   try { ipcRenderer.sendToHost(channel, data); } catch {}
@@ -1528,16 +1532,27 @@ async function enterChat() {
       message: '真实鼠标点击不可用（元素不在视口内或通道受限），已回退合成点击，现场诊断：' + diagChatButton(button),
     });
   }
-  let input = await waitFor(() => chatInput(), 3000, '聊天输入框(真实点击)');
+  // 点击已受理的判定：点击后 BOSS 往往立刻给按钮挂上 btn-disabled（正在建会话/跳转），
+  // 此时再次点击毫无意义且会干扰页面流程；只在「点击前后按钮状态未变化且仍无输入框」时才重试一次。
+  const pendingClass = (el) => /(^|\s)btn-disabled(\s|$)/.test(String(el?.className || ''));
+  const wasPending = pendingClass(button);
+  let input = await waitFor(() => chatInput(), 3500, '聊天输入框(真实点击)');
   if (!input) {
-    // 兜底路径下再给真实点击一次机会（元素可能刚刚滚入视口）
-    const retried = await trustedClickElement(button);
-    notify('apply-stage', {
-      stage: 'log',
-      message: retried
-        ? '首次点击未生效，已改用真实鼠标点击（isTrusted）重试：' + diagChatButton(button)
-        : '点击未生效且真实点击不可用，现场诊断：' + diagChatButton(button),
-    });
+    if (pendingClass(button) && !wasPending) {
+      notify('apply-stage', {
+        stage: 'log',
+        message: '点击已受理（按钮进入处理中），等待聊天窗口打开：' + diagChatButton(button),
+      });
+    } else {
+      // 首次点击未生效：再给真实点击一次机会（仅当按钮仍可点击）
+      const retried = await trustedClickElement(button);
+      notify('apply-stage', {
+        stage: 'log',
+        message: retried
+          ? '首次点击未生效，已再次真实点击（isTrusted）重试：' + diagChatButton(button)
+          : '点击未生效且真实点击不可用，现场诊断：' + diagChatButton(button),
+      });
+    }
   }
   // 点击后 BOSS 对新会话岗位常弹确认框（「继续沟通 / 确认沟通 / 留在此页 / 我知道了」等），
   // 弹窗挡在前面时聊天输入框永远不会出现。openChatOnly 一直有这个处理，而 domApply（工作台真正
@@ -2847,6 +2862,7 @@ function pageStatusData() {
   return {
     url: location.href,
     title: document.title,
+    docToken: DOC_TOKEN,
     readyState: String(document.readyState || ''),
     bodyLen: bodyText.length,
     cards,

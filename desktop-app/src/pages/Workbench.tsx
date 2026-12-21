@@ -2870,22 +2870,30 @@ export default function Workbench() {
           sendOnce();
           // 「继续沟通/立即沟通」的沟通入口常整页跳转到聊天页（app.zhipin.com / /web/geek/chat），导航会使 preload 重注入、
           // 原 domApply 被中断 → 只发了 BOSS 系统招呼而 AI 招呼没写进去。检测到已跳到聊天页且新 preload 就绪后，
-          // 重发一次 start-apply 补写 AI 招呼语（变通）。仅当 URL 命中聊天页才重发；job_detail 就地开窗不重发，避免重复发送。
+          // 重发 start-apply 补写 AI 招呼语（变通）。仅当 URL 命中聊天页才重发；job_detail 就地开窗不重发，避免重复发送。
+          // 以 docToken 区分文档：同一文档只下发一次（preload 侧另有并发去重），页面若在聊天空白/加载中
+          // 重载一次，新文档会再次收到 start-apply，不再因一次性标志失效而干等到 55s 超时。
           // 检测窗口放宽到与投递看门狗一致（最长约 3 分钟），覆盖聊天窗口渲染慢的情形。
           const detectDeadline = Date.now() + Math.max(60000, (stuckSec - 10) * 1000);
-          let reSent = false;
-          while (Date.now() < detectDeadline && !reSent) {
-            let u = '';
-            try { u = String((await webviewApi.current?.pageStatus?.(domTab))?.url || ''); } catch { u = ''; }
+          const resentDocs = new Set<string>();
+          while (Date.now() < detectDeadline) {
+            let st: any = null;
+            try { st = await webviewApi.current?.pageStatus?.(domTab); } catch { st = null; }
+            const u = String(st?.url || '');
             if (isChatUrl(u)) {
               const d2 = Date.now() + 6000;
               while (Date.now() < d2) {
                 if (webviewApi.current?.isPreloadReady?.(domTab) && !webviewApi.current?.isLoading?.(domTab)) break;
                 await sleep(300);
               }
-              sendOnce();
-              reSent = true;
-              break;
+              // 等就绪后重新探一次，取当前文档的 token（等待期间可能已切换/重载文档）
+              let cur: any = null;
+              try { cur = await webviewApi.current?.pageStatus?.(domTab); } catch { cur = null; }
+              const docKey = String(cur?.docToken || st?.docToken || '') || u;
+              if (!resentDocs.has(docKey)) {
+                resentDocs.add(docKey);
+                sendOnce();
+              }
             }
             await sleep(1200);
           }

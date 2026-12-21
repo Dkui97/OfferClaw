@@ -1490,7 +1490,14 @@ async function createMainWindow() {
     try {
       wc.setWindowOpenHandler(({ url }) => {
         const u = String(url || '');
-        if (/^https?:\/\//i.test(u)) { try { wc.loadURL(u); } catch {} }
+        if (/^https?:\/\//i.test(u)) {
+          // 必须异步跳出 handler：在 setWindowOpenHandler 内同步 wc.loadURL 会与 Electron
+          // 处理本次 window.open（deny + 收尾）的导航状态竞争，loadURL 被中止（ERR_ABORTED），
+          // 表现为 BOSS「立即沟通」点击后聊天页始终打不开、投递卡到 55s 超时。
+          setTimeout(() => {
+            try { if (!wc.isDestroyed?.()) wc.loadURL(u).catch?.(() => {}); } catch {}
+          }, 0);
+        }
         return { action: 'deny' };
       });
     } catch {}
