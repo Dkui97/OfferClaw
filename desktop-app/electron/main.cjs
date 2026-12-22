@@ -2904,6 +2904,14 @@ safeHandle('jc:llm-proxy', async (_event, url, payload, apiKey, timeoutMs = 9000
 // 拿不到 accessToken / refreshToken。手动 OpenAI 兼容 provider（jc:llm-proxy）保留为回退。
 safeHandle('jc:workbuddy-status', async () => workbuddyClient.status());
 
+// 官方外链授权登录：主进程打开系统浏览器，登录完成后轮询取令牌并保存到 BossClaw 自有目录
+// （不依赖 WorkBuddy 桌面端 5.13+ 的加密登录文件；与 WorkBuddy 自带 CLI 的 /login 同一套接口）
+safeHandle('jc:workbuddy-login', async () => workbuddyClient.login({
+  openExternal: async (url) => {
+    try { await shell.openExternal(String(url)); return true; } catch { return false; }
+  },
+}));
+
 safeHandle('jc:workbuddy-models', async (_event, force) => workbuddyClient.listModels({ force: Boolean(force) }));
 
 safeHandle('jc:workbuddy-chat', async (_event, payload, opts) => {

@@ -11,7 +11,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const BACKEND = process.env.WB_BACKEND || 'https://copilot.tencent.com';
+const BACKEND = process.env.WB_BACKEND || 'https://www.workbuddy.cn';
 const REFRESH_MARGIN_MS = 60_000;
 const TIMEOUT_MS = 90_000;
 const MODELS_TIMEOUT_MS = 8_000;
@@ -39,24 +39,47 @@ function authDir() {
   return path.join(dataHome, 'CodeBuddyExtension', 'Data', 'Public', 'auth');
 }
 
-function listAuthFiles() {
+/**
+ * BossClaw 自有的 WorkBuddy 登录目录（通过官方外链授权流程登录后保存的会话）。
+ * 新版 WorkBuddy 桌面端（5.13+）把登录态加密存到 `~/.workbuddy/auth`，外部无法读取，
+ * 因此改为在 BossClaw 内用官方授权流程（与 WorkBuddy 自带 CLI 的 /login 同一套接口）登录，
+ * 会话保存在本目录，与桌面端的加密存储互不干扰。
+ */
+function ownAuthDir() {
+  return path.join(os.homedir(), '.bossclaw', 'workbuddy-auth');
+}
+
+function listAuthFilesIn(dir) {
   try {
-    const dir = authDir();
     return fs
       .readdirSync(dir)
-      .filter((n) => n.toLowerCase().endsWith('.info'))
+      .filter((n) => n.toLowerCase().endsWith('.info') && !n.toLowerCase().includes('.logout'))
       .map((n) => path.join(dir, n));
   } catch {
     return [];
   }
 }
 
-/** 读取单份登录文件；缺 accessToken / 解析失败返回 null（供多文件择优时跳过坏文件，不抛错） */
+function listAuthFiles() {
+  // 自有登录态优先参与择优；旧版 WorkBuddy 桌面端明文文件仍保持兼容
+  return [...listAuthFilesIn(ownAuthDir()), ...listAuthFilesIn(authDir())];
+}
+
+function fileMtimeMs(filePath) {
+  try {
+    return fs.statSync(filePath).mtimeMs;
+  } catch {
+    return 0;
+  }
+}
+
+/** 读取单份登录文件；缺明文 accessToken / 解析失败返回 null（供多文件择优时跳过坏文件，不抛错） */
 function readSessionFile(filePath) {
   try {
     const session = JSON.parse(fs.readFileSync(filePath, 'utf8'));
     const auth = session && session.auth;
-    if (!auth || !auth.accessToken) return null;
+    // 必须是明文字符串（新版 WorkBuddy 加密字段是对象，避免把 [object Object] 当令牌）
+    if (!auth || typeof auth.accessToken !== 'string' || !auth.accessToken) return null;
     return { filePath, session, auth, account: (session && session.account) || {} };
   } catch {
     return null;
@@ -74,10 +97,10 @@ function readSessionFile(filePath) {
  *
  * 现改为：全部解析 → 取 expiresAt 最新的一份（同分再看文件 mtime），坏文件直接跳过。
  */
-function findAuthFile() {
+function bestSessionFileIn(dir) {
   let best = '';
   let bestScore = -Infinity;
-  for (const filePath of listAuthFiles()) {
+  for (const filePath of listAuthFilesIn(dir)) {
     const loaded = readSessionFile(filePath);
     if (!loaded) continue;
     let mtime = 0;
@@ -95,11 +118,16 @@ function findAuthFile() {
   return best;
 }
 
+function findAuthFile() {
+  // BossClaw 自有登录态（官方外链授权登录）优先；没有时再回退到旧版 WorkBuddy 桌面端明文文件
+  return bestSessionFileIn(ownAuthDir()) || bestSessionFileIn(authDir());
+}
+
 function readSession() {
   const files = listAuthFiles();
-  if (!files.length) throw wbError('WORKBUDDY_NOT_LOGGED_IN', '请先安装并登录 WorkBuddy 桌面端');
+  if (!files.length) throw wbError('WORKBUDDY_NOT_LOGGED_IN', '请先在「设置 → 大模型接入 → WorkBuddy 本机登录态」点击「登录 WorkBuddy 账号」完成授权');
   const filePath = findAuthFile();
-  if (!filePath) throw wbError('WORKBUDDY_AUTH_INVALID', 'WorkBuddy 登录文件无法解析或缺少访问令牌，请在桌面端重新登录');
+  if (!filePath) throw wbError('WORKBUDDY_AUTH_INVALID', 'WorkBuddy 登录态无法解析或缺少访问令牌，请重新点击「登录 WorkBuddy 账号」');
   return readSessionFile(filePath);
 }
 
@@ -204,14 +232,18 @@ function mapModels(models) {
     });
 }
 
-function createWorkBuddyClient({ fetchImpl, productName = 'BossClaw' } = {}) {
+function createWorkBuddyClient({ fetchImpl, authFetchImpl, productName = 'BossClaw' } = {}) {
   const http = typeof fetchImpl === 'function' ? fetchImpl : (...args) => globalThis.fetch(...args);
+  // 登录/刷新这类 auth 路由不能走 Electron net.fetch（Chromium 网络栈会附带 Sec-Fetch-* 等浏览器请求头，
+  // 服务端会以「login auth route must be requested via top-level navigation」拒绝）；用 Node fetch 裸请求即可。
+  const authHttp = typeof authFetchImpl === 'function' ? authFetchImpl : (...args) => globalThis.fetch(...args);
   let modelsCache = { at: 0, list: [] };
   let refreshInFlight = null;
+  let loginInFlight = null;
 
   async function refresh(loaded) {
     if (!loaded.auth.refreshToken) {
-      throw wbError('WORKBUDDY_REFRESH_UNAVAILABLE', '登录已过期且无刷新令牌，请在桌面端重新登录');
+      throw wbError('WORKBUDDY_REFRESH_UNAVAILABLE', '登录已过期且无刷新令牌，请重新登录 WorkBuddy 账号');
     }
     // 单飞：避免并发调用同时刷新、互相顶掉 refreshToken
     if (refreshInFlight) return refreshInFlight;
@@ -219,7 +251,7 @@ function createWorkBuddyClient({ fetchImpl, productName = 'BossClaw' } = {}) {
       const h = headers(loaded.auth, loaded.account, productName);
       h['X-Refresh-Token'] = loaded.auth.refreshToken;
       h['X-Auth-Refresh-Source'] = 'plugin';
-      const res = await http(`${BACKEND}/v2/plugin/auth/token/refresh`, {
+      const res = await authHttp(`${BACKEND}/v2/plugin/auth/token/refresh`, {
         method: 'POST',
         headers: h,
         body: '{}',
@@ -263,6 +295,219 @@ function createWorkBuddyClient({ fetchImpl, productName = 'BossClaw' } = {}) {
     const expiresAt = Number(loaded.auth.expiresAt || 0);
     if (expiresAt && Date.now() >= expiresAt - REFRESH_MARGIN_MS) return refresh(loaded);
     return loaded;
+  }
+
+  /**
+   * 官方外链授权登录（与 WorkBuddy 自带 CLI 的 /login 同一套接口）：
+   *   1. POST /v2/plugin/auth/state?platform=workbuddy 取 state + authUrl；
+   *   2. 打开系统浏览器完成登录；
+   *   3. 轮询 GET /v2/plugin/auth/token?state=... （code 11217 = 登录中）；
+   *   4. 轮询 GET /v2/plugin/login/account?state=... （code 12151 = 绑定中）取账号；
+   *   5. 会话保存到 BossClaw 自有目录，后续对话/刷新走既有链路。
+   * 不依赖 WorkBuddy 桌面端 5.13+ 的加密登录文件。
+   */
+  async function login(opts = {}) {
+    if (loginInFlight) return loginInFlight;
+    loginInFlight = (async () => {
+      const openExternal = typeof opts.openExternal === 'function' ? opts.openExternal : null;
+      const timeoutMs = Math.max(30_000, Number(opts.timeoutMs) || 300_000);
+      const domain = String(opts.domain || 'www.workbuddy.cn');
+      const baseHeaders = {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'X-Domain': domain,
+        'User-Agent': `${productName}/1.0 (WorkBuddy Local)`,
+      };
+      const anonHeaders = {
+        ...baseHeaders,
+        'X-No-Authorization': 'true',
+        'X-No-User-Id': 'true',
+        'X-No-Enterprise-Id': 'true',
+        'X-No-Department-Info': 'true',
+        'X-No-Tenant-Id': 'true',
+      };
+      const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+      const stateRes = await authHttp(`${BACKEND}/v2/plugin/auth/state?platform=workbuddy`, {
+        method: 'POST',
+        headers: anonHeaders,
+        body: '{}',
+        signal: AbortSignal.timeout(20_000),
+      });
+      const statePayload = await stateRes.json().catch(() => ({}));
+      const stateData = statePayload && statePayload.data;
+      if (!stateRes.ok || Number(statePayload && statePayload.code) !== 0 || !stateData || !stateData.state || !stateData.authUrl) {
+        throw wbError(
+          'WORKBUDDY_LOGIN_START_FAILED',
+          `获取登录链接失败：${(statePayload && statePayload.msg) || `HTTP ${stateRes.status}`}`,
+        );
+      }
+      const state = String(stateData.state);
+      let authUrl = String(stateData.authUrl);
+      try {
+        const u = new URL(authUrl);
+        if (!u.searchParams.has('version')) u.searchParams.set('version', '1.0.0');
+        authUrl = u.toString();
+      } catch { /* 保底使用原始链接 */ }
+      if (openExternal) {
+        let opened;
+        try {
+          opened = await openExternal(authUrl);
+        } catch (e) {
+          throw wbError('WORKBUDDY_LOGIN_OPEN_FAILED', `无法打开浏览器完成登录（${(e && e.message) || e}），请重试`);
+        }
+        if (opened === false) {
+          throw wbError('WORKBUDDY_LOGIN_OPEN_FAILED', `无法打开浏览器完成登录，请手动访问：${authUrl}`);
+        }
+      }
+
+      const deadline = Date.now() + timeoutMs;
+      let authData = null;
+      let lastLoginMsg = '';
+      while (Date.now() < deadline) {
+        await sleep(1000);
+        let res;
+        let payload;
+        try {
+          res = await authHttp(`${BACKEND}/v2/plugin/auth/token?state=${encodeURIComponent(state)}`, {
+            method: 'GET',
+            headers: anonHeaders,
+            signal: AbortSignal.timeout(15_000),
+          });
+          payload = await res.json().catch(() => ({}));
+        } catch (e) {
+          lastLoginMsg = (e && e.message) || '网络异常';
+          continue;
+        }
+        const code = Number(payload && payload.code);
+        const data = payload && payload.data;
+        if (res.ok && code === 0 && data && typeof data.accessToken === 'string' && data.accessToken) {
+          authData = data;
+          break;
+        }
+        if (code === 11217) continue; // 登录中
+        lastLoginMsg = (payload && payload.msg) || `HTTP ${res.status}`;
+        if (code && code !== 0) {
+          throw wbError('WORKBUDDY_LOGIN_FAILED', `WorkBuddy 登录失败：${lastLoginMsg}`);
+        }
+      }
+      if (!authData) {
+        throw wbError('WORKBUDDY_LOGIN_TIMEOUT', lastLoginMsg ? `等待 WorkBuddy 登录超时（${lastLoginMsg}），请重试` : '等待 WorkBuddy 登录超时，请重试');
+      }
+
+      const now = Date.now();
+      const auth = {
+        ...authData,
+        domain: authData.domain || domain,
+        lastRefreshTime: now,
+      };
+      if (!auth.expiresAt && auth.expiresIn) auth.expiresAt = now + Number(auth.expiresIn) * 1000;
+      if (!auth.refreshExpiresAt && auth.refreshExpiresIn) auth.refreshExpiresAt = now + Number(auth.refreshExpiresIn) * 1000;
+
+      const authedHeaders = {
+        ...baseHeaders,
+        Authorization: `Bearer ${auth.accessToken}`,
+        'X-No-User-Id': 'true',
+        'X-No-Enterprise-Id': 'true',
+        'X-No-Department-Info': 'true',
+        'X-No-Tenant-Id': 'true',
+      };
+      let account = null;
+      while (Date.now() < deadline) {
+        let res;
+        let payload;
+        try {
+          res = await authHttp(`${BACKEND}/v2/plugin/login/account?state=${encodeURIComponent(state)}`, {
+            method: 'GET',
+            headers: authedHeaders,
+            signal: AbortSignal.timeout(15_000),
+          });
+          payload = await res.json().catch(() => ({}));
+        } catch {
+          await sleep(1000);
+          continue;
+        }
+        const code = Number(payload && payload.code);
+        const data = payload && payload.data;
+        if (res.ok && code === 0 && data && typeof data === 'object') {
+          account = data;
+          break;
+        }
+        if (code === 12151) { // 账号绑定中
+          await sleep(1000);
+          continue;
+        }
+        // 回退：直接查询当前账号
+        try {
+          const r2 = await authHttp(`${BACKEND}/v2/plugin/account`, {
+            method: 'GET',
+            headers: authedHeaders,
+            signal: AbortSignal.timeout(15_000),
+          });
+          const p2 = await r2.json().catch(() => ({}));
+          if (r2.ok && Number(p2 && p2.code) === 0 && p2.data) {
+            account = p2.data;
+            break;
+          }
+        } catch { /* 走下方错误提示 */ }
+        throw wbError(
+          'WORKBUDDY_LOGIN_ACCOUNT_FAILED',
+          `获取 WorkBuddy 账号信息失败：${(payload && payload.msg) || `HTTP ${res.status}`}`,
+        );
+      }
+      if (!account) {
+        throw wbError('WORKBUDDY_LOGIN_ACCOUNT_FAILED', '获取 WorkBuddy 账号信息超时，请重试');
+      }
+      if (account.avatarUrl === undefined && account.avatar_url) account.avatarUrl = account.avatar_url;
+
+      let allAccounts = [account];
+      let accounts = [account];
+      try {
+        const r = await authHttp(`${BACKEND}/v2/plugin/accounts`, {
+          method: 'GET',
+          headers: { ...baseHeaders, Authorization: `Bearer ${auth.accessToken}`, 'X-User-Id': account.uid || '' },
+          signal: AbortSignal.timeout(15_000),
+        });
+        const p = await r.json().catch(() => ({}));
+        const list = p && p.data && Array.isArray(p.data.accounts) ? p.data.accounts : null;
+        if (r.ok && Number(p && p.code) === 0 && list && list.length) {
+          allAccounts = list;
+          accounts = list.filter((a) => a && a.pluginEnabled !== false);
+          if (!accounts.length) accounts = list;
+        }
+      } catch { /* 账号列表失败不影响登录 */ }
+
+      const session = { account, accounts, allAccounts, auth };
+      const filePath = path.join(ownAuthDir(), 'workbuddy-desktop.info');
+      try {
+        fs.mkdirSync(path.dirname(filePath), { recursive: true });
+        const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+        fs.writeFileSync(tmp, JSON.stringify(session, null, 2), { encoding: 'utf8', mode: 0o600 });
+        fs.renameSync(tmp, filePath);
+      } catch (e) {
+        throw wbError('WORKBUDDY_LOGIN_SAVE_FAILED', `保存 WorkBuddy 登录态失败：${(e && e.message) || e}`);
+      }
+      modelsCache = { at: 0, list: [] };
+      return {
+        ok: true,
+        loggedIn: true,
+        nickname: account.nickname || '',
+        uid: account.uid || '',
+        expiresAt: Number(auth.expiresAt || 0) || undefined,
+      };
+    })();
+    try {
+      return await loginInFlight;
+    } catch (err) {
+      return {
+        ok: false,
+        loggedIn: false,
+        code: (err && err.code) || 'WORKBUDDY_LOGIN_FAILED',
+        error: (err && err.message) || String(err),
+      };
+    } finally {
+      loginInFlight = null;
+    }
   }
 
   /** 只返回非敏感状态给渲染层；nickname/uid 用于「已登录账号」展示。 */
@@ -334,7 +579,7 @@ function createWorkBuddyClient({ fetchImpl, productName = 'BossClaw' } = {}) {
           // 刷新也失败（无 refreshToken / 已被吊销）→ 抛出带原因的可读提示
           throw wbError(
             'WORKBUDDY_RELOGIN_REQUIRED',
-            `WorkBuddy 登录已失效，且自动刷新失败（${(refreshErr && refreshErr.message) || '未知原因'}）。请在桌面端重新登录后重试`,
+            `WorkBuddy 登录已失效，且自动刷新失败（${(refreshErr && refreshErr.message) || '未知原因'}）。请在「设置 → 大模型接入 → WorkBuddy 本机登录态」重新点击「登录 WorkBuddy 账号」后再试`,
             401,
           );
         }
@@ -378,7 +623,7 @@ function createWorkBuddyClient({ fetchImpl, productName = 'BossClaw' } = {}) {
     }
   }
 
-  return { status, chat, listModels };
+  return { status, login, chat, listModels };
 }
 
-module.exports = { createWorkBuddyClient, findAuthFile, authDir };
+module.exports = { createWorkBuddyClient, findAuthFile, authDir, ownAuthDir };

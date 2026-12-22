@@ -187,6 +187,18 @@ export const electronApi = {
         return { ok: false, loggedIn: false, message: (e as Error).message };
       }
     },
+    login: async (): Promise<{
+      ok: boolean; loggedIn?: boolean; nickname?: string; uid?: string;
+      expiresAt?: number; code?: string; error?: string;
+    }> => {
+      try {
+        const fn = api().workbuddyLogin;
+        if (!fn) return { ok: false, error: 'workbuddyLogin 不可用（仅 Electron 可用）' };
+        return (await fn()) as { ok: boolean; loggedIn?: boolean; nickname?: string; uid?: string; expiresAt?: number; code?: string; error?: string };
+      } catch (e) {
+        return { ok: false, error: (e as Error).message };
+      }
+    },
     models: async (force = false): Promise<{ ok: boolean; models?: WorkBuddyModel[]; error?: string; code?: string; fallbackModels?: string[] }> => {
       try {
         const fn = api().workbuddyModels;

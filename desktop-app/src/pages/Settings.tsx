@@ -63,6 +63,7 @@ import {
   SaveOutlined,
   GlobalOutlined,
   CloudOutlined,
+  LoginOutlined,
   ArrowUpOutlined,
   ArrowDownOutlined,
   SwapOutlined,
@@ -338,6 +339,7 @@ export default function Settings({ isVisible = true }: { isVisible?: boolean }) 
   const [wbModelsError, setWbModelsError] = useState('');
   const [wbSelectedModel, setWbSelectedModel] = useState('');
   const [wbLoading, setWbLoading] = useState(false);
+  const [wbLoggingIn, setWbLoggingIn] = useState(false);
   const [wbTesting, setWbTesting] = useState(false);
   const [wbTestResult, setWbTestResult] = useState<{ ok: boolean; msg: string } | null>(null);
 
@@ -396,6 +398,25 @@ export default function Settings({ isVisible = true }: { isVisible?: boolean }) 
       setWbTestResult({ ok: false, msg: e?.message || String(e) });
     } finally {
       setWbTesting(false);
+    }
+  };
+
+  /** 官方外链授权登录：主进程打开系统浏览器，用户在浏览器完成登录后自动取回令牌 */
+  const onWorkBuddyLogin = async () => {
+    if (wbLoggingIn) return;
+    setWbLoggingIn(true);
+    setWbTestResult(null);
+    message.info('已打开浏览器，请在浏览器中完成 WorkBuddy 账号登录（等待授权中）');
+    try {
+      const r = await electronApi.workbuddy.login();
+      if (!r.ok) {
+        message.error('登录失败：' + (r.error || '未知原因'));
+        return;
+      }
+      message.success(`登录成功${r.nickname ? '：' + r.nickname : ''}`);
+      await refreshWorkBuddy(true);
+    } finally {
+      setWbLoggingIn(false);
     }
   };
 
@@ -2194,8 +2215,10 @@ export default function Settings({ isVisible = true }: { isVisible?: boolean }) 
             </div>
 
             <Paragraph type="secondary" style={{ marginTop: 0, marginBottom: 12, fontSize: 13 }}>
-              读取本机 WorkBuddy / CodeBuddy 桌面端已保存的登录态调用大模型，<b>无需填写 API Key 或 Base URL</b>。
-              Token 只在本应用主进程内存中使用，不会下发到界面、写入日志或上传；上方手动 OpenAI 兼容接口继续保留作为回退。
+              通过 WorkBuddy 账号调用大模型，<b>无需填写 API Key 或 Base URL</b>。
+              新版 WorkBuddy 桌面端（5.13+）已把本机登录令牌加密存储、外部无法读取，
+              请点击下方「登录 WorkBuddy 账号」，在打开的系统浏览器中完成登录（与 WorkBuddy 自带 CLI 的登录流程一致）。
+              Token 只在本应用主进程使用，不会下发到界面、写入日志或上传；上方手动 OpenAI 兼容接口继续保留作为回退。
               该接入属于非官方用法，客户端升级后接口可能变化。
             </Paragraph>
 
@@ -2204,8 +2227,8 @@ export default function Settings({ isVisible = true }: { isVisible?: boolean }) 
                 type="warning"
                 showIcon
                 style={{ borderRadius: 8, marginBottom: 12 }}
-                message="未检测到 WorkBuddy 桌面端登录态"
-                description={wbStatus?.message || '请先安装并登录 WorkBuddy / CodeBuddy 桌面端，然后点击「重新检测」。'}
+                message="未检测到可用的 WorkBuddy 登录态"
+                description={wbStatus?.message || '请点击下方「登录 WorkBuddy 账号」，在打开的浏览器中完成登录后重试。'}
               />
             )}
 
@@ -2213,7 +2236,10 @@ export default function Settings({ isVisible = true }: { isVisible?: boolean }) 
               <div className="sg-item">
                 <span className="field-label">登录状态</span>
                 <Space wrap>
-                  <Button size="small" icon={<RedoOutlined />} loading={wbLoading} onClick={() => refreshWorkBuddy(false)}>
+                  <Button size="small" type="primary" icon={<LoginOutlined />} loading={wbLoggingIn} onClick={onWorkBuddyLogin}>
+                    {wbLoggingIn ? '等待浏览器授权…' : (wbStatus?.loggedIn ? '重新登录 WorkBuddy 账号' : '登录 WorkBuddy 账号')}
+                  </Button>
+                  <Button size="small" icon={<RedoOutlined />} loading={wbLoading} disabled={wbLoggingIn} onClick={() => refreshWorkBuddy(false)}>
                     重新检测
                   </Button>
                   {wbStatus?.loggedIn && (

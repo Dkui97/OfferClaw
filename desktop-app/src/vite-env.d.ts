@@ -33,6 +33,7 @@ interface ElectronBridgeApi {
   webviewPreload?: string;
   // WorkBuddy 本机登录态（token 只在主进程内存，渲染层只能拿到状态 / 模型 / 文本）
   workbuddyStatus?: () => Promise<{ ok: boolean; loggedIn: boolean; nickname?: string; uid?: string; code?: string; message?: string; expiresAt?: number }>;
+  workbuddyLogin?: () => Promise<{ ok: boolean; loggedIn?: boolean; nickname?: string; uid?: string; expiresAt?: number; code?: string; error?: string }>;
   workbuddyModels?: (force?: boolean) => Promise<{ ok: boolean; models?: WorkBuddyModel[]; error?: string; code?: string; fallbackModels?: string[] }>;
   workbuddyChat?: (
     payload: { model?: string; messages: Array<{ role: string; content: string }>; [key: string]: unknown },
