@@ -72,7 +72,7 @@ exports.default = async function (context) {
   if (process.platform !== 'win32') return;
 
   const appInfo = context.packager.appInfo;
-  const productName = String(appInfo.productName || 'BossClaw');
+  const productName = String(appInfo.productName || 'OfferClaw');
   const version = String(appInfo.version || '0.0.0');
 
   const exePath = path.join(context.appOutDir, `${productName}.exe`);
@@ -101,7 +101,7 @@ exports.default = async function (context) {
   const icon = path.join(context.packager.projectDir, 'resources', 'icon.ico');
 
   const versionString = [
-    ['FileDescription', 'BossClaw —— 本地 AI 求职投递助手'],
+    ['FileDescription', 'OfferClaw —— 本地 AI 求职投递助手'],
     ['ProductName', productName],
     ['CompanyName', appInfo.companyName || appInfo.author || 'YanQuan'],
     ['LegalCopyright', appInfo.copyright || 'Copyright'],

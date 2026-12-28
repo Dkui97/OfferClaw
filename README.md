@@ -1,6 +1,6 @@
 <div align="center">
 
-# BossClaw
+# OfferClaw
 
 **面向求职者的本地 AI 投递助手（Electron 桌面应用）**
 
@@ -16,7 +16,7 @@
 ![Language](https://img.shields.io/badge/language-简体中文-F06284)
 ![License](https://img.shields.io/badge/license-Apache--2.0-2AA66A)
 
-<h3 align="center">⭐ 如果 BossClaw 对你有帮助，欢迎 <a href="https://github.com/YanQuan-dozzy/Boss-Claw">点个 Star</a> 支持作者，让更多需要的求职者看到它。</h3>
+<h3 align="center">⭐ 如果 OfferClaw 对你有帮助，欢迎 <a href="https://github.com/YanQuan-dozzy/Boss-Claw">点个 Star</a> 支持作者，让更多需要的求职者看到它。</h3>
 
 </div>
 
@@ -24,7 +24,7 @@
 
 ## 这是什么
 
-求职要反复看 JD、判断匹配、整理话术、记录进度、处理失败任务 —— 而岗位散在四个平台、硬门槛和软信号混在一起看、投完就忘、通用 AI 还会替你编经历。BossClaw 把这些环节收成一条本地流程：
+求职要反复看 JD、判断匹配、整理话术、记录进度、处理失败任务 —— 而岗位散在四个平台、硬门槛和软信号混在一起看、投完就忘、通用 AI 还会替你编经历。OfferClaw 把这些环节收成一条本地流程：
 
 ```text
 导入简历 → AI 职业画像 → 选择投递方向 → 采集岗位 → AI 匹配与排序 → 人工确认 → 投递与跟进
@@ -42,13 +42,13 @@
 
 | 系统 | 文件 | 说明 |
 | --- | --- | --- |
-| 🪟 **Windows 10/11（x64）** | [安装版 BossClaw-2.6.4-x64.exe](https://github.com/YanQuan-dozzy/Boss-Claw/releases/latest/download/BossClaw-2.6.4-x64.exe) | 推荐：NSIS 安装包，可自定义目录、创建快捷方式 |
-| 🪟 **Windows 10/11（x64）** | [便携版 BossClaw-2.6.4-portable.exe](https://github.com/YanQuan-dozzy/Boss-Claw/releases/latest/download/BossClaw-2.6.4-portable.exe) | 绿色单文件，解压即用 |
-| 🐧 **Linux（x86_64）** | [AppImage（v2.6.4）](https://github.com/YanQuan-dozzy/Boss-Claw/releases/latest/download/BossClaw-2.6.4-x86_64.AppImage) | `chmod +x` 后直接运行 |
-| 🐧 **Linux（amd64，deb 系）** | [deb（v2.6.4）](https://github.com/YanQuan-dozzy/Boss-Claw/releases/latest/download/BossClaw-2.6.4-amd64.deb) | `sudo dpkg -i`，缺依赖补 `sudo apt -f install` |
-| 🍎 **macOS（Apple Silicon）** | [dmg（arm64，v2.6.4）](https://github.com/YanQuan-dozzy/Boss-Claw/releases/latest/download/BossClaw-2.6.4-arm64.dmg) | 未签名：首次打开需右键「打开」，或执行 `xattr -dr com.apple.quarantine` |
-| 🍎 **macOS（Intel）** | [dmg（x64，v2.6.4）](https://github.com/YanQuan-dozzy/Boss-Claw/releases/latest/download/BossClaw-2.6.4-x64.dmg) | 未签名：首次打开需右键「打开」，或执行 `xattr -dr com.apple.quarantine` |
-| 🍎 **macOS 源码档案** | [mac.tar.gz（v2.6.4）](https://github.com/YanQuan-dozzy/Boss-Claw/releases/latest/download/BossClaw-2.6.4-mac.tar.gz) | 需要自行构建时使用，解压后执行 `./build-mac.sh` |
+| 🪟 **Windows 10/11（x64）** | [安装版 OfferClaw-2.6.4-x64.exe](https://github.com/YanQuan-dozzy/Boss-Claw/releases/latest/download/OfferClaw-2.6.4-x64.exe) | 推荐：NSIS 安装包，可自定义目录、创建快捷方式 |
+| 🪟 **Windows 10/11（x64）** | [便携版 OfferClaw-2.6.4-portable.exe](https://github.com/YanQuan-dozzy/Boss-Claw/releases/latest/download/OfferClaw-2.6.4-portable.exe) | 绿色单文件，解压即用 |
+| 🐧 **Linux（x86_64）** | [AppImage（v2.6.4）](https://github.com/YanQuan-dozzy/Boss-Claw/releases/latest/download/OfferClaw-2.6.4-x86_64.AppImage) | `chmod +x` 后直接运行 |
+| 🐧 **Linux（amd64，deb 系）** | [deb（v2.6.4）](https://github.com/YanQuan-dozzy/Boss-Claw/releases/latest/download/OfferClaw-2.6.4-amd64.deb) | `sudo dpkg -i`，缺依赖补 `sudo apt -f install` |
+| 🍎 **macOS（Apple Silicon）** | [dmg（arm64，v2.6.4）](https://github.com/YanQuan-dozzy/Boss-Claw/releases/latest/download/OfferClaw-2.6.4-arm64.dmg) | 未签名：首次打开需右键「打开」，或执行 `xattr -dr com.apple.quarantine` |
+| 🍎 **macOS（Intel）** | [dmg（x64，v2.6.4）](https://github.com/YanQuan-dozzy/Boss-Claw/releases/latest/download/OfferClaw-2.6.4-x64.dmg) | 未签名：首次打开需右键「打开」，或执行 `xattr -dr com.apple.quarantine` |
+| 🍎 **macOS 源码档案** | [mac.tar.gz（v2.6.4）](https://github.com/YanQuan-dozzy/Boss-Claw/releases/latest/download/OfferClaw-2.6.4-mac.tar.gz) | 需要自行构建时使用，解压后执行 `./build-mac.sh` |
 
 > 所有产物均由同一 tag 的 CI 构建：Windows / Linux 直接可用；macOS 提供 arm64 / x64 dmg（未签名、未公证，首次打开需右键「打开」或移除 quarantine 属性），另附源码档案供自行构建。运行要求：Windows 10/11（x64）、主流 x86_64 Linux，或 macOS 10.15+；要 rpm / pacman 等其它格式，向 `build.linux.target` 补目标后重新打包。
 
@@ -119,7 +119,7 @@ AI 生成求职者口吻的个性化招呼语（**≤250 字**），「一键投
 - **语音与题库**：题干与追问本地朗读（Kokoro 默认，可装 MeloTTS 切换），追问流式边出边播；语音作答走本地 SenseVoice，转写后可改再提交；内置 13.6K 题（可停用，BM25 召回后在同一次调用内重排）并支持导入，JD 可从采集队列一键导入并快照进本场会话。
 - **限制**：未配置 API Key 时不可用（不接 agent 代答）；语音包需单独下载。
 
-**语音资源包下载慢**：四套资源共约 900MB（朗读 Kokoro 359MB · MeloTTS 167MB · 识别 SenseVoice 240MB · 克隆音色 158MB）。根目录脚本会依次尝试加速镜像、断点续传、校验 sha256 后落位到 `%APPDATA%\BossClaw\speech\models`，与应用内「设置 → 语音」状态一致；资源清单在 [v2.6.2 Release](https://github.com/YanQuan-dozzy/Boss-Claw/releases/tag/v2.6.2)。
+**语音资源包下载慢**：四套资源共约 900MB（朗读 Kokoro 359MB · MeloTTS 167MB · 识别 SenseVoice 240MB · 克隆音色 158MB）。根目录脚本会依次尝试加速镜像、断点续传、校验 sha256 后落位到 `%APPDATA%\OfferClaw\speech\models`，与应用内「设置 → 语音」状态一致；资源清单在 [v2.6.2 Release](https://github.com/YanQuan-dozzy/Boss-Claw/releases/tag/v2.6.2)。
 
 也可以直接用 Release 直链下载后离线安装：
 
@@ -184,13 +184,13 @@ powershell -ExecutionPolicy Bypass -File .\enable-speech-packs.ps1 -Packs all -S
 | 通用 AI 对话 | 写文字快 | 不接触岗位页面与投递链路，JD 靠手抄，判断无从核验 |
 | 投递 SaaS / 代投服务 | 省事 | 简历与账号交由第三方，数据不在本机 |
 | 以量取胜的自动化脚本 | 投递量大 | 依赖反检测与账号轮换，账号风险高、过程不可审计 |
-| **BossClaw** | 本地优先、四平台闭环、AI 裁决可解释、发送前必确认 | 需自行安装与配 Key；发送需人确认；平台改版会影响采集与投递 |
+| **OfferClaw** | 本地优先、四平台闭环、AI 裁决可解释、发送前必确认 | 需自行安装与配 Key；发送需人确认；平台改版会影响采集与投递 |
 
 ## 架构与布局
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/architecture-dark.svg">
-  <img src="assets/architecture-light.svg" width="880" alt="BossClaw 架构总览：求职者与外部 Agent 位于应用之外；本机内部按 Electron 壳、渲染进程 src/、本地侧车服务三列分组，底部为本地数据层；外部依赖为四个招聘平台与用户自带 API Key 的 LLM 服务商">
+  <img src="assets/architecture-light.svg" width="880" alt="OfferClaw 架构总览：求职者与外部 Agent 位于应用之外；本机内部按 Electron 壳、渲染进程 src/、本地侧车服务三列分组，底部为本地数据层；外部依赖为四个招聘平台与用户自带 API Key 的 LLM 服务商">
 </picture>
 
 - **技术栈**：Electron `^42`（Chromium 148）+ React 18 + TypeScript + Vite 5 + Ant Design 5 + Zustand（persist → localStorage），本地数据零后端依赖。
@@ -205,13 +205,13 @@ powershell -ExecutionPolicy Bypass -File .\enable-speech-packs.ps1 -Packs all -S
 
 | 组成 | 位置 | 说明 |
 | --- | --- | --- |
-| 控制桥 | `127.0.0.1:17650` | 仅回环监听；除 `/health` 外均要求 `x-bossclaw-token`，令牌在 `<userData>/control-bridge.json` |
-| 开启方式 | `BOSSCLAW_CONTROL=1` / `--control-bridge` | `start-bossclaw.cmd` 默认开启（`--no-agent` 可关）；裸 `electron .` 与打包版默认关闭 |
-| MCP 服务器 | `mcp/bossclaw-mcp` | 零依赖 stdio，**9 工具 / 3 组**：运行控制（3）· 应用控制（2）· agent 代答（4） |
+| 控制桥 | `127.0.0.1:17650` | 仅回环监听；除 `/health` 外均要求 `x-OfferClaw-token`，令牌在 `<userData>/control-bridge.json` |
+| 开启方式 | `OfferClaw_CONTROL=1` / `--control-bridge` | `start-OfferClaw.cmd` 默认开启（`--no-agent` 可关）；裸 `electron .` 与打包版默认关闭 |
+| MCP 服务器 | `mcp/OfferClaw-mcp` | 零依赖 stdio，**9 工具 / 3 组**：运行控制（3）· 应用控制（2）· agent 代答（4） |
 
-**动作边界**：动作由 `src/lib/controlRuntime.ts` 白名单强制。**发送 / 批量投递默认不开放** —— 仅用户在应用内开启「全自动」（`executionMode === 'auto'`）后 `deliverySendNow` 与 `bossclaw_agent_send` 才可用；自动沟通另受冷却期、每日上限、招呼语非空约束。所有发送复用应用自带安全引擎，**不提供绕过验证码、绕过限速或修改 `SAFETY_LIMITS` 的能力**；`executionMode` / `apiKey` / `pausedUntil` / `platforms` 不可经桥改写。
+**动作边界**：动作由 `src/lib/controlRuntime.ts` 白名单强制。**发送 / 批量投递默认不开放** —— 仅用户在应用内开启「全自动」（`executionMode === 'auto'`）后 `deliverySendNow` 与 `OfferClaw_agent_send` 才可用；自动沟通另受冷却期、每日上限、招呼语非空约束。所有发送复用应用自带安全引擎，**不提供绕过验证码、绕过限速或修改 `SAFETY_LIMITS` 的能力**；`executionMode` / `apiKey` / `pausedUntil` / `platforms` 不可经桥改写。
 
-**Agent 代答**：未配置 API Key 时，岗位分析 / 画像 / 招呼语 / 定制简历会把「提示词 + 用途 + 是否要 JSON」挂进本地队列，由在线 Agent 用 `bossclaw_agent_tasks`（长轮询，领取即心跳）领取、`bossclaw_agent_submit` 回填，应用按与真实模型相同的口径解析并继续校验链（`bossclaw_agent_cancel` 可放弃，立即回落本地规则）。最近 90s 内领取过才算在线，单任务等待 30s–240s。**只搬「提示词 ↔ 生成文本」**，回填仍需过全部校验（事实与口吻、校名披露、招呼语长度截断等），不合规照样被本地规则替换；配了 Key 即直连自己的模型。
+**Agent 代答**：未配置 API Key 时，岗位分析 / 画像 / 招呼语 / 定制简历会把「提示词 + 用途 + 是否要 JSON」挂进本地队列，由在线 Agent 用 `OfferClaw_agent_tasks`（长轮询，领取即心跳）领取、`OfferClaw_agent_submit` 回填，应用按与真实模型相同的口径解析并继续校验链（`OfferClaw_agent_cancel` 可放弃，立即回落本地规则）。最近 90s 内领取过才算在线，单任务等待 30s–240s。**只搬「提示词 ↔ 生成文本」**，回填仍需过全部校验（事实与口吻、校名披露、招呼语长度截断等），不合规照样被本地规则替换；配了 Key 即直连自己的模型。
 
 ## 安全与使用边界
 
@@ -243,9 +243,9 @@ Boss-claw/
 │   ├── bridge/  camoufox/     OpenClaw Node 桥接后端 · Python 隐身引擎桥（camoufox_server.py + platforms/ 多平台采集层）
 │   ├── skills/  src/          AI 技能库（SKILL.md 内置 9 项）· React 渲染进程（store / components / pages / lib）
 │   └── resources/  package.json   应用图标与随包文档 · 依赖、scripts 与 electron-builder 打包目标
-├── mcp/bossclaw-mcp/          可选：零依赖 stdio MCP 服务器（9 工具 / 3 组）
+├── mcp/OfferClaw-mcp/          可选：零依赖 stdio MCP 服务器（9 工具 / 3 组）
 ├── install-deps.cmd           一键安装依赖（Node + Electron，可选 Python 隐身引擎）
-├── start-bossclaw.cmd         一键启动脚本（默认开启控制桥，`--dev` / `--visible` 可选）
+├── start-OfferClaw.cmd         一键启动脚本（默认开启控制桥，`--dev` / `--visible` 可选）
 ├── ATTRIBUTION.md / NOTICE    署名与 Apache-2.0 通知
 └── LICENSE                    Apache License 2.0
 ```
@@ -263,10 +263,10 @@ npm install           # 安装依赖（含 Electron 二进制）
 npm run dev           # Vite dev server（http://localhost:5173）
 npm run dev:electron  # 构建 renderer 并以 Electron 打开
 
-d:\Dkui\project\Boss-Claw\start-bossclaw.cmd --dev --visible    # 热更新开发模式
+d:\Dkui\project\Boss-Claw\start-OfferClaw.cmd --dev --visible    # 热更新开发模式
 ```
 
-> 国内网络：`npm install` 失败时加 `--registry=https://registry.npmmirror.com`；Electron 二进制下载失败时执行 `set ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/ && node node_modules/electron/install.js`。根目录 `start-bossclaw.cmd` 可一键启动：默认直接运行 `dist/`（检测到源码改动会先重建），`--dev` 走 dev server，`--visible` 保留控制台，`--no-agent` 不开启控制桥。
+> 国内网络：`npm install` 失败时加 `--registry=https://registry.npmmirror.com`；Electron 二进制下载失败时执行 `set ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/ && node node_modules/electron/install.js`。根目录 `start-OfferClaw.cmd` 可一键启动：默认直接运行 `dist/`（检测到源码改动会先重建），`--dev` 走 dev server，`--visible` 保留控制台，`--no-agent` 不开启控制桥。
 
 常用命令（在 `desktop-app/` 下）：
 
@@ -321,10 +321,10 @@ v2.6.2 引入的主要能力（仍在当前版本中）：
 
 ## 开源许可与署名
 
-BossClaw 采用 [Apache License 2.0](LICENSE) 开源。复制、修改和再分发时请保留 `LICENSE` 与 `NOTICE`，并说明所作的实质性修改；详细署名要求见 [ATTRIBUTION.md](ATTRIBUTION.md)。
+OfferClaw 采用 [Apache License 2.0](LICENSE) 开源。复制、修改和再分发时请保留 `LICENSE` 与 `NOTICE`，并说明所作的实质性修改；详细署名要求见 [ATTRIBUTION.md](ATTRIBUTION.md)。
 
 ## 免责声明
 
-BossClaw 是独立开发的开源求职辅助项目，与任何招聘网站、服务商及其运营主体均不存在隶属、合作、代理、授权或背书关系。本项目仅提供本地简历整理、岗位分析、沟通草稿生成、任务记录与用户侧操作辅助，不保证第三方岗位信息的真实性、有效性或持续可用性，也不保证任何投递、沟通、面试或录用结果。
+OfferClaw 是独立开发的开源求职辅助项目，与任何招聘网站、服务商及其运营主体均不存在隶属、合作、代理、授权或背书关系。本项目仅提供本地简历整理、岗位分析、沟通草稿生成、任务记录与用户侧操作辅助，不保证第三方岗位信息的真实性、有效性或持续可用性，也不保证任何投递、沟通、面试或录用结果。
 
 用户应仅操作本人有权使用的账号与数据，自行核实岗位、公司、联系人和沟通内容，遵守适用法律、网站服务协议与账号使用要求，并对是否启用自动辅助、是否发送内容及由此产生的账号与求职结果负责；出现验证码、安全验证、账号限制或其他异常时应立即停止相关自动化功能。本文的安全边界是官方版本的设计与维护原则，不构成法律意见，也不替代用户对适用规则的独立判断。

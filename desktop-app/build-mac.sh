@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# BossClaw macOS 一键自构建脚本
+# OfferClaw macOS 一键自构建脚本
 #
-# 用法：在 macOS 上解压 `BossClaw-<版本>-mac.tar.gz` 源码档案后，
+# 用法：在 macOS 上解压 `OfferClaw-<版本>-mac.tar.gz` 源码档案后，
 #       在解压目录内执行 `./build-mac.sh`，即可完成：
 #         1) 安装 Node 依赖（含 Electron 二进制，国内网络自动回退 npmmirror 镜像）
 #         2) 打包 macOS 安装产物（dmg + zip，按当前 Mac 架构构建：Intel x64 或 Apple Silicon arm64）
@@ -12,7 +12,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")"
 
-echo "==> BossClaw macOS 自构建开始"
+echo "==> OfferClaw macOS 自构建开始"
 
 if ! command -v node >/dev/null 2>&1; then
   echo "错误：未检测到 Node.js。请先安装 Node.js 20+（https://nodejs.org）后重试。"
@@ -42,6 +42,6 @@ npm run package:mac
 
 echo ""
 echo "==> 构建完成，产物如下："
-ls -lh release/ 2>/dev/null | grep -E "BossClaw-.*\.(dmg|zip)$" || true
+ls -lh release/ 2>/dev/null | grep -E "OfferClaw-.*\.(dmg|zip)$" || true
 echo ""
 echo "==> 可将 release/ 中的 dmg/zip 分发给 Mac 用户使用（架构与本次构建所用 Mac 一致）。"

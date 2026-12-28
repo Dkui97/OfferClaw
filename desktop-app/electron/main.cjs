@@ -1,4 +1,4 @@
-// electron/main.cjs —— BossClaw 桌面版主进程（CommonJS）
+// electron/main.cjs —— OfferClaw 桌面版主进程（CommonJS）
 // 单窗口 + webview（内置浏览器，默认引擎） + 安全 IPC。
 // 启动 OpenClaw 本地桥接服务，并通过 contextBridge 暴露 webview 预加载路径。
 // CloakBrowser 隐身引擎作为**可选**内置浏览器（用户设置切换；与 webview 平行运行）。
@@ -439,9 +439,23 @@ const cloakLauncher = require('./cloakbrowser/launcher.cjs');
 
 const isDev = !app.isPackaged && process.argv.includes('--dev');
 const DEV_URL = 'http://localhost:5173';
-const APP_ID = 'com.bossclaw.desktop';
+const APP_ID = 'com.offerclaw.desktop';
 
-app.setName('BossClaw');
+app.setName('OfferClaw');
+
+// 应用更名为 OfferClaw 后，userData 默认目录变为 %APPDATA%\OfferClaw（旧版为 %APPDATA%\BossClaw）。
+// 若新目录尚不存在而旧目录存在，先做一次原子重命名，避免老用户/开发机的本地数据丢失。
+(() => {
+  try {
+    const newDir = app.getPath('userData');
+    const oldDir = path.join(app.getPath('appData'), 'BossClaw');
+    if (!fs.existsSync(newDir) && fs.existsSync(oldDir)) {
+      fs.renameSync(oldDir, newDir);
+    }
+  } catch (e) {
+    console.warn('[offerclaw] 迁移旧 userData 目录失败：', e?.message);
+  }
+})();
 
 /**
  * ASAR：app.asar 内的路径不能直接交给 Python / 子进程。

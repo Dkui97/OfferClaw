@@ -56,7 +56,7 @@ jobs:
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: BossClaw-Windows-${{ github.sha }}
+          name: OfferClaw-Windows-${{ github.sha }}
           path: |
             desktop-app/release/*.exe
             desktop-app/release/*.blockmap
@@ -99,7 +99,7 @@ jobs:
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: BossClaw-Linux-${{ github.sha }}
+          name: OfferClaw-Linux-${{ github.sha }}
           path: |
             desktop-app/release/*.AppImage
             desktop-app/release/*.deb
@@ -149,7 +149,7 @@ jobs:
       - name: Upload macOS artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: BossClaw-macOS-${{ matrix.arch }}-${{ github.sha }}
+          name: OfferClaw-macOS-${{ matrix.arch }}-${{ github.sha }}
           path: |
             desktop-app/release/*.dmg
             desktop-app/release/*.zip
@@ -182,15 +182,15 @@ jobs:
             --exclude=.venv \
             --exclude='*.pyc' \
             --exclude='__pycache__' \
-            -czf "../BossClaw-${VERSION}-mac.tar.gz" .
+            -czf "../OfferClaw-${VERSION}-mac.tar.gz" .
           cd ..
-          ls -lh "BossClaw-${VERSION}-mac.tar.gz"
+          ls -lh "OfferClaw-${VERSION}-mac.tar.gz"
 
       - name: Upload macOS source archive
         uses: actions/upload-artifact@v7
         with:
-          name: BossClaw-macOS-source-${{ github.sha }}
-          path: BossClaw-*-mac.tar.gz
+          name: OfferClaw-macOS-source-${{ github.sha }}
+          path: OfferClaw-*-mac.tar.gz
           if-no-files-found: error
           retention-days: 14
 
@@ -217,7 +217,7 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ github.ref_name }}
-          name: BossClaw ${{ github.ref_name }}
+          name: OfferClaw ${{ github.ref_name }}
           files: release-assets/*
           fail_on_unmatched_files: false
           draft: false

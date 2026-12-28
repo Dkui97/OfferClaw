@@ -21,24 +21,37 @@ const DEV_REPO_ROOT = path.resolve(__dirname, '..', '..', '..');
 
 const isWin = process.platform === 'win32';
 
-/** 已安装打包版的候选安装根目录（自定义安装位置经 BOSSCLAW_INSTALL_DIR 环境变量指定）。 */
-function installedAppRootCandidates() {
-  return [
-    process.env.BOSSCLAW_INSTALL_DIR,
-    process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Programs', 'BossClaw') : '',
-    process.env.PROGRAMFILES ? path.join(process.env.PROGRAMFILES, 'BossClaw') : '',
-    process.env['PROGRAMFILES(X86)'] ? path.join(process.env['PROGRAMFILES(X86)'], 'BossClaw') : '',
-  ].filter(Boolean);
-}
+/** 安装版可执行文件名：新名字优先，兼容旧版 BossClaw 安装 */
+const INSTALLED_EXE_NAMES = ['OfferClaw.exe', 'BossClaw.exe'];
 
-/** 同步探测已安装应用根目录（含 BossClaw.exe）；找不到返回 null。 */
-function detectInstalledRootSync() {
-  for (const root of installedAppRootCandidates()) {
+/** 在给定目录下查找安装版可执行文件，找不到返回 null。 */
+function findInstalledExeIn(dir) {
+  for (const name of INSTALLED_EXE_NAMES) {
     try {
-      if (fs.statSync(path.join(root, 'BossClaw.exe')).isFile()) return root;
+      const p = path.join(dir, name);
+      if (fs.statSync(p).isFile()) return p;
     } catch {
       /* 继续 */
     }
+  }
+  return null;
+}
+
+/** 已安装打包版的候选安装根目录（自定义安装位置经 BOSSCLAW_INSTALL_DIR 环境变量指定）。 */
+function installedAppRootCandidates() {
+  const roots = [];
+  for (const name of ['OfferClaw', 'BossClaw']) {
+    if (process.env.LOCALAPPDATA) roots.push(path.join(process.env.LOCALAPPDATA, 'Programs', name));
+    if (process.env.PROGRAMFILES) roots.push(path.join(process.env.PROGRAMFILES, name));
+    if (process.env['PROGRAMFILES(X86)']) roots.push(path.join(process.env['PROGRAMFILES(X86)'], name));
+  }
+  return [process.env.BOSSCLAW_INSTALL_DIR, ...roots].filter(Boolean);
+}
+
+/** 同步探测已安装应用根目录（含 OfferClaw.exe / 旧版 BossClaw.exe）；找不到返回 null。 */
+function detectInstalledRootSync() {
+  for (const root of installedAppRootCandidates()) {
+    if (findInstalledExeIn(root)) return root;
   }
   return null;
 }
@@ -61,7 +74,7 @@ export const MODE = process.env.BOSSCLAW_REPO
   ? 'custom'
   : (() => {
       try {
-        return fs.statSync(path.join(REPO_ROOT, 'BossClaw.exe')).isFile() ? 'installed' : 'dev';
+        return findInstalledExeIn(REPO_ROOT) ? 'installed' : 'dev';
       } catch {
         return 'dev';
       }
@@ -101,8 +114,8 @@ function resolveDesktopDir() {
 
 export const DESKTOP_DIR = resolveDesktopDir();
 
-/** Electron 的 app.setName('BossClaw')（electron/main.cjs:283）决定 userData 目录名 */
-const APP_DIR_NAME = 'BossClaw';
+/** Electron 的 app.setName('OfferClaw')（electron/main.cjs）决定 userData 目录名 */
+const APP_DIR_NAME = 'OfferClaw';
 
 function roamingDir() {
   if (isWin) return process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
@@ -114,7 +127,7 @@ function roamingDir() {
 function resolveUserData() {
   if (process.env.BOSSCLAW_USERDATA) return process.env.BOSSCLAW_USERDATA;
   const base = roamingDir();
-  const candidates = [path.join(base, APP_DIR_NAME), path.join(base, 'bossclaw-desktop')];
+  const candidates = [path.join(base, APP_DIR_NAME), path.join(base, 'BossClaw'), path.join(base, 'bossclaw-desktop')];
   for (const c of candidates) {
     try {
       if (fs.statSync(c).isDirectory()) return c;
@@ -164,7 +177,7 @@ export const PATHS = {
   bossclawHome: BOSSCLAW_HOME,
   controlBridgeFile: CONTROL_BRIDGE_FILE,
   electronBin: MODE === 'installed'
-    ? path.join(REPO_ROOT, 'BossClaw.exe')
+    ? (findInstalledExeIn(REPO_ROOT) || path.join(REPO_ROOT, INSTALLED_EXE_NAMES[0]))
     : path.join(DESKTOP_DIR, 'node_modules', 'electron', 'dist', isWin ? 'electron.exe' : 'electron'),
   distDir: path.join(DESKTOP_DIR, 'dist'),
   releaseDir: path.join(DESKTOP_DIR, 'release'),
@@ -180,14 +193,16 @@ export const PATHS = {
 };
 
 // ===========================================================================
-// 安装版应用探测（打包后的 BossClaw.exe，如 <安装目录>\BossClaw.exe）
+// 安装版应用探测（打包后的 OfferClaw.exe，如 <安装目录>\OfferClaw.exe；兼容旧版 BossClaw.exe）
 // ===========================================================================
-
-const INSTALLED_EXE_NAME = 'BossClaw.exe';
 
 /** electron-builder 常见安装位置（自定义目录经 BOSSCLAW_INSTALL_DIR；注册表卸载项兜底） */
 function installedExeCandidates() {
-  return installedAppRootCandidates().map((d) => path.join(d, INSTALLED_EXE_NAME));
+  const out = [];
+  for (const d of installedAppRootCandidates()) {
+    for (const n of INSTALLED_EXE_NAMES) out.push(path.join(d, n));
+  }
+  return out;
 }
 
 /** NSIS / electron-builder 写入的卸载项注册表根 */
@@ -221,13 +236,15 @@ async function resolveInstalledExeFromRegistry() {
     const subKeys = keysText.split(/\r?\n/).map((s) => s.trim()).filter((s) => /^HKEY_/i.test(s));
     for (const key of subKeys) {
       const name = await regValue(key, 'DisplayName');
-      if (!name || !/boss-?claw/i.test(name)) continue;
+      if (!name || !/boss-?claw|offerclaw/i.test(name)) continue;
       const loc = await regValue(key, 'InstallLocation');
       if (loc) {
-        const exe = path.join(loc, INSTALLED_EXE_NAME);
-        try {
-          if (fs.statSync(exe).isFile()) return exe;
-        } catch { /* 继续 */ }
+        for (const n of INSTALLED_EXE_NAMES) {
+          const exe = path.join(loc, n);
+          try {
+            if (fs.statSync(exe).isFile()) return exe;
+          } catch { /* 继续 */ }
+        }
       }
       const icon = await regValue(key, 'DisplayIcon');
       if (icon) {

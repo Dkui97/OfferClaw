@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import { SunOutlined, MoonOutlined, MonitorOutlined, PushpinOutlined } from '@ant-design/icons';
 import { useAppStore, type EngineStatus, type ThemeMode } from '../store/useAppStore';
 import electronApi from '../lib/electronApi';
-import bossclawIcon from '../assets/bossclaw-icon.png';
+import offerclawIcon from '../assets/offerclaw-icon.png';
 import { WindowControls } from './WindowControls';
 import { Tooltip } from './Tooltip';
 
@@ -51,7 +51,7 @@ export default function TitleBar() {
     <header className="title-bar">
       {/* 左侧拖拽区（双击最大化/还原） */}
       <div className="title-bar-drag" onDoubleClick={toggleMaximize}>
-        <img className="title-bar-icon" src={bossclawIcon} alt="OfferClaw" />
+        <img className="title-bar-icon" src={offerclawIcon} alt="OfferClaw" />
         <span className="title-bar-name">OfferClaw</span>
         <span className="title-bar-sep">·</span>
         <span className="title-bar-status">

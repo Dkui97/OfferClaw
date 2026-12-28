@@ -24,12 +24,9 @@ import path from 'node:path';
  * @returns {Promise<number>} 失败数
  */
 export async function runBridgePath() {
+  const ctx = await import('../src/context.mjs');
   const tmpFile = path.join(os.tmpdir(), 'bossclaw-control-bridge.json');
-  const userDataFile = path.join(
-    process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'),
-    'BossClaw',
-    'control-bridge.json'
-  );
+  const userDataFile = path.join(ctx.USERDATA_DIR, 'control-bridge.json');
 
   let pass = 0;
   const failures = [];
@@ -62,12 +59,10 @@ export async function runBridgePath() {
   }
 
   try {
-    const ctx = await import('../src/context.mjs');
-
     // ---- 1. 候选路径集合 ----
     const files = ctx.CONTROL_BRIDGE_FILES;
     check('候选路径至少 2 条', files.length, (v) => v >= 2);
-    check('候选含 <userData>/control-bridge.json', files, (v) => v.some((f) => f.includes('BossClaw') && f.endsWith('control-bridge.json')));
+    check('候选含 <userData>/control-bridge.json', files, (v) => v.some((f) => f === userDataFile));
     check('候选含 <tmpdir>/bossclaw-control-bridge.json', files, (v) => v.some((f) => f === tmpFile));
     check('候选顺序：userData 先于 tmpdir', files, (v) => v.indexOf(userDataFile) < v.indexOf(tmpFile));
     check('CONTROL_BRIDGE_FILE = 首个候选', ctx.CONTROL_BRIDGE_FILE, files[0]);

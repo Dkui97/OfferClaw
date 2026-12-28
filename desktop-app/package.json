@@ -1,7 +1,7 @@
 {
-  "name": "bossclaw-desktop",
+  "name": "offerclaw-desktop",
   "version": "2.6.4",
-  "description": "BossClaw —— 面向求职者的本地 AI 投递助手",
+  "description": "OfferClaw —— 面向求职者的本地 AI 投递助手",
   "private": true,
   "author": "YanQuan",
   "license": "Apache-2.0",
@@ -61,9 +61,9 @@
     "test:camo-progress": "python -m unittest discover -s camoufox/tests -p \"test_progress_resume.py\""
   },
   "build": {
-    "appId": "com.bossclaw.desktop",
-    "productName": "BossClaw",
-    "copyright": "Copyright © 2026 BossClaw",
+    "appId": "com.offerclaw.desktop",
+    "productName": "OfferClaw",
+    "copyright": "Copyright © 2026 OfferClaw",
     "icon": "resources/icon.ico",
     "afterPack": "build/after-pack-win-icon.js",
     "publish": null,
@@ -105,7 +105,7 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "BossClaw"
+      "shortcutName": "OfferClaw"
     },
     "portable": {
       "artifactName": "${productName}-${version}-portable.${ext}"
@@ -130,7 +130,7 @@
       "icon": "resources/icon.png",
       "category": "Office",
       "maintainer": "YanQuan <yanquan@bossclaw.dev>",
-      "synopsis": "BossClaw 求职投递助手",
+      "synopsis": "OfferClaw 求职投递助手",
       "artifactName": "${productName}-${version}-${arch}.${ext}"
     },
     "asarUnpack": [
