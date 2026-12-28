@@ -1160,7 +1160,7 @@ export default function Settings({ isVisible = true }: { isVisible?: boolean }) 
             </div>
             <div className="sg-item">
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-                <span className="field-label">随系统启动自动打开 BossClaw</span>
+                <span className="field-label">随系统启动自动打开 OfferClaw</span>
                 <Switch
                   checked={Boolean(autostart)}
                   loading={autostart === null}
@@ -1169,7 +1169,7 @@ export default function Settings({ isVisible = true }: { isVisible?: boolean }) 
               </div>
             </div>
             <Paragraph type="secondary" style={{ marginTop: 12, marginBottom: 0, fontSize: 13 }}>
-              开启后，Windows 登录时将自动启动 BossClaw（打包安装版生效）。配合「定时任务」可在应用保持运行时按设定时刻自动投递 / 采集 / 备份。
+              开启后，Windows 登录时将自动启动 OfferClaw（打包安装版生效）。配合「定时任务」可在应用保持运行时按设定时刻自动投递 / 采集 / 备份。
             </Paragraph>
           </div>
 

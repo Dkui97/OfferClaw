@@ -51,8 +51,8 @@ export default function TitleBar() {
     <header className="title-bar">
       {/* 左侧拖拽区（双击最大化/还原） */}
       <div className="title-bar-drag" onDoubleClick={toggleMaximize}>
-        <img className="title-bar-icon" src={bossclawIcon} alt="BossClaw" />
-        <span className="title-bar-name">BossClaw</span>
+        <img className="title-bar-icon" src={bossclawIcon} alt="OfferClaw" />
+        <span className="title-bar-name">OfferClaw</span>
         <span className="title-bar-sep">·</span>
         <span className="title-bar-status">
           <span className="status-led" style={{ background: meta.color }} />

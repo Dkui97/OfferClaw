@@ -481,7 +481,7 @@ function registerWindowsAppIdentity() {
       // 注册失败只影响通知归属的图标/名称，静默降级，不阻断启动
       (err) => { if (err) dlog('warn', 'register app identity failed', { message: err.message }); }
     );
-    write('DisplayName', 'BossClaw');
+    write('DisplayName', 'OfferClaw');
     write('IconUri', APP_ICON_ICO);
   } catch (e) {
     dlog('warn', 'register app identity failed', { message: e?.message });
@@ -1022,7 +1022,7 @@ function showSystemNotification(title, body, clickAction) {
   try {
     if (!Notification.isSupported()) return { ok: false, error: 'notification-unsupported' };
     const n = new Notification({
-      title: String(title || 'BossClaw').slice(0, 80),
+      title: String(title || 'OfferClaw').slice(0, 80),
       body: String(body || '').slice(0, 300),
       icon: APP_ICON.isEmpty() ? undefined : APP_ICON,
     });
@@ -1066,12 +1066,12 @@ function createTray() {
   try {
     const image = APP_ICON.isEmpty() ? nativeImage.createFromPath(APP_ICON_ICO) : APP_ICON;
     tray = new Tray(image);
-    tray.setToolTip('BossClaw · 后台运行中');
+    tray.setToolTip('OfferClaw · 后台运行中');
     tray.setContextMenu(Menu.buildFromTemplate([
       { label: '显示主界面', click: () => showMainWindow() },
       { label: '收进托盘', click: () => mainWindow?.hide() },
       { type: 'separator' },
-      { label: '退出 BossClaw', click: () => { isQuitting = true; app.quit(); } },
+      { label: '退出 OfferClaw', click: () => { isQuitting = true; app.quit(); } },
     ]));
     tray.on('click', () => showMainWindow());
     tray.on('double-click', () => showMainWindow());
@@ -1101,7 +1101,7 @@ async function createMainWindow() {
     height: 900,
     minWidth: 960,
     minHeight: 680,
-    title: 'BossClaw',
+    title: 'OfferClaw',
     icon: APP_ICON,
     backgroundColor: '#f6f7f9',
     show: false,
@@ -1136,7 +1136,7 @@ async function createMainWindow() {
         mainWindow.loadURL(
           'data:text/html;charset=utf-8,' +
             encodeURIComponent(
-              '<html><body style="font-family:sans-serif;padding:40px"><h2>BossClaw 界面加载失败</h2>' +
+              '<html><body style="font-family:sans-serif;padding:40px"><h2>OfferClaw 界面加载失败</h2>' +
                 '<p>' + msg.replace(/[<>&"]/g, '') + '</p>' +
                 '<p>请重启应用；若持续出现，请在 desktop-app 目录执行 <code>npm run build</code> 后重试。</p></body></html>'
             )
@@ -1158,7 +1158,7 @@ async function createMainWindow() {
         mainWindow.loadURL(
           'data:text/html;charset=utf-8,' +
             encodeURIComponent(
-              '<html><body style="font-family:sans-serif;padding:40px"><h2>BossClaw 启动失败</h2>' +
+              '<html><body style="font-family:sans-serif;padding:40px"><h2>OfferClaw 启动失败</h2>' +
                 '<p>开发服务器未启动，且未找到构建产物 <code>dist/index.html</code>。</p>' +
                 '<p>请在 desktop-app 目录执行 <code>npm run build</code> 或 <code>npm run dev</code> 后重试。</p></body></html>'
             )
@@ -1619,7 +1619,7 @@ async function createMainWindow() {
     if (!trayTipShown) {
       trayTipShown = true;
       if (trayPrefs.notify) {
-        showSystemNotification('BossClaw 仍在后台运行', '已收进系统托盘，定时任务与投递继续执行；右键托盘图标可退出。');
+        showSystemNotification('OfferClaw 仍在后台运行', '已收进系统托盘，定时任务与投递继续执行；右键托盘图标可退出。');
       }
     }
   });
@@ -3014,7 +3014,7 @@ ipcMain.handle('jc:system-dialog', (_event, payload) => {
   try {
     const opts = {
       type: payload?.type === 'error' ? 'error' : 'warning',
-      title: String(payload?.title || 'BossClaw').slice(0, 80),
+      title: String(payload?.title || 'OfferClaw').slice(0, 80),
       message: String(payload?.message || '').slice(0, 300),
       detail: String(payload?.detail || '').slice(0, 1200),
       buttons: ['知道了'],
@@ -3372,10 +3372,10 @@ app.whenReady().then(async () => {
     dlog('warn', 'second instance blocked', { pid: lock.pid });
     try {
       dialog.showErrorBox(
-        'BossClaw 已在运行',
-        `检测到另一个 BossClaw 窗口（进程 ${lock.pid}）正在使用同一份本地数据。\n` +
+        'OfferClaw 已在运行',
+        `检测到另一个 OfferClaw 窗口（进程 ${lock.pid}）正在使用同一份本地数据。\n` +
           '同时开两个实例会互相覆盖投递队列与进度。\n' +
-          '若窗口已收进系统托盘，请双击托盘里的 BossClaw 图标唤回（或右键托盘图标 → 显示主界面）。'
+          '若窗口已收进系统托盘，请双击托盘里的 OfferClaw 图标唤回（或右键托盘图标 → 显示主界面）。'
       );
     } catch {}
     app.quit();

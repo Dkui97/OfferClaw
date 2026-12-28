@@ -1,7 +1,7 @@
 @echo off
 setlocal EnableExtensions
 REM ============================================================
-REM  BossClaw Desktop Launcher
+REM  OfferClaw Desktop Launcher
 REM
 REM  Default                        : FAST PATH - launch the last build in
 REM                                    dist/ directly (no Vite server). If
@@ -57,8 +57,8 @@ set "APP_DIR=%~dp0desktop-app"
 if not exist "%APP_DIR%" (set "ERRMSG=desktop-app folder not found next to this script" & goto :fail)
 cd /d "%APP_DIR%" 2>nul || goto :fail
 
-REM ---- taskbar name fix: launch via a shortcut so Windows shows "BossClaw" instead of "Electron" ----
-set "SC_DIR=%LOCALAPPDATA%\BossClaw"
+REM ---- taskbar name fix: launch via a shortcut so Windows shows "OfferClaw" instead of "Electron" ----
+set "SC_DIR=%LOCALAPPDATA%\OfferClaw"
 if not exist "%SC_DIR%" mkdir "%SC_DIR%"
 set "ELECTRON_EXE=%APP_DIR%\node_modules\electron\dist\electron.exe"
 set "ICON_PATH=%APP_DIR%\resources\icon.ico"
@@ -72,7 +72,7 @@ REM ---- kill stale processes from previous runs (single fast PowerShell pass) -
 REM      1) this project's Electron instances (main + renderer + gpu + bridge)
 REM      2) anything listening on dev ports 5173-5179 (stale Vite)
 REM      3) Camoufox Python bridge - only needed when starting the dev server
-echo [INFO] Cleaning up stale BossClaw processes ...
+echo [INFO] Cleaning up stale OfferClaw processes ...
 powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='SilentlyContinue'; Get-Process electron -ErrorAction SilentlyContinue | Where-Object { $_.Path -like '*desktop-app*' } | Stop-Process -Force -ErrorAction SilentlyContinue; Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.LocalPort -ge 5173 -and $_.LocalPort -le 5179 } | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }; if('%MODE%' -eq 'dev'){ Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^python' -and $_.CommandLine -like '*camoufox_server.py*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue } }"
 
 if /i "%MODE%"=="dev" goto :dev_mode
@@ -81,16 +81,16 @@ REM ==================== FAST PATH (default): launch dist build ================
 if not exist "dist\index.html" goto :rebuild
 node "scripts\check-fresh.mjs" >nul 2>&1
 if errorlevel 1 goto :rebuild
-echo [INFO] Launching BossClaw (build is up-to-date) ...
-set "SC_PATH=%SC_DIR%\BossClaw.lnk"
-powershell -NoProfile -Command "$ws=New-Object -ComObject WScript.Shell; $sc=$ws.CreateShortcut('%SC_PATH%'); $sc.TargetPath='%ELECTRON_EXE%'; $sc.Arguments='. %NO_SANDBOX% %AGENT_FLAG%'; $sc.WorkingDirectory='%APP_DIR%'; $sc.IconLocation='%ICON_PATH%,0'; $sc.Description='BossClaw'; $sc.Save()" >nul 2>&1
+echo [INFO] Launching OfferClaw (build is up-to-date) ...
+set "SC_PATH=%SC_DIR%\OfferClaw.lnk"
+powershell -NoProfile -Command "$ws=New-Object -ComObject WScript.Shell; $sc=$ws.CreateShortcut('%SC_PATH%'); $sc.TargetPath='%ELECTRON_EXE%'; $sc.Arguments='. %NO_SANDBOX% %AGENT_FLAG%'; $sc.WorkingDirectory='%APP_DIR%'; $sc.IconLocation='%ICON_PATH%,0'; $sc.Description='OfferClaw'; $sc.Save()" >nul 2>&1
 if exist "%SC_PATH%" (
   start "" "%SC_PATH%"
 ) else (
   echo [WARN] Shortcut creation failed, falling back to direct launch ...
   start "" "%ELECTRON_EXE%" . %NO_SANDBOX% %AGENT_FLAG%
 )
-echo [OK] BossClaw launched in background. Close it from the taskbar or Task Manager.
+echo [OK] OfferClaw launched in background. Close it from the taskbar or Task Manager.
 if defined VISIBLE pause
 exit /b 0
 
@@ -99,16 +99,16 @@ echo [INFO] Sources changed (or first run) - rebuilding, about 15s ...
 node "node_modules\vite\bin\vite.js" build
 if errorlevel 1 (set "ERRMSG=vite build failed" & goto :fail)
 node "scripts\check-fresh.mjs" --write >nul 2>&1
-echo [INFO] Build OK. Launching BossClaw ...
-set "SC_PATH=%SC_DIR%\BossClaw.lnk"
-powershell -NoProfile -Command "$ws=New-Object -ComObject WScript.Shell; $sc=$ws.CreateShortcut('%SC_PATH%'); $sc.TargetPath='%ELECTRON_EXE%'; $sc.Arguments='. %NO_SANDBOX% %AGENT_FLAG%'; $sc.WorkingDirectory='%APP_DIR%'; $sc.IconLocation='%ICON_PATH%,0'; $sc.Description='BossClaw'; $sc.Save()" >nul 2>&1
+echo [INFO] Build OK. Launching OfferClaw ...
+set "SC_PATH=%SC_DIR%\OfferClaw.lnk"
+powershell -NoProfile -Command "$ws=New-Object -ComObject WScript.Shell; $sc=$ws.CreateShortcut('%SC_PATH%'); $sc.TargetPath='%ELECTRON_EXE%'; $sc.Arguments='. %NO_SANDBOX% %AGENT_FLAG%'; $sc.WorkingDirectory='%APP_DIR%'; $sc.IconLocation='%ICON_PATH%,0'; $sc.Description='OfferClaw'; $sc.Save()" >nul 2>&1
 if exist "%SC_PATH%" (
   start "" "%SC_PATH%"
 ) else (
   echo [WARN] Shortcut creation failed, falling back to direct launch ...
   start "" "%ELECTRON_EXE%" . %NO_SANDBOX% %AGENT_FLAG%
 )
-echo [OK] BossClaw launched in background. Close it from the taskbar or Task Manager.
+echo [OK] OfferClaw launched in background. Close it from the taskbar or Task Manager.
 if defined VISIBLE pause
 exit /b 0
 
@@ -119,15 +119,15 @@ powershell -NoProfile -WindowStyle Hidden -Command "Start-Process -WindowStyle H
 powershell -NoProfile -Command "$deadline=(Get-Date).AddSeconds(12); do { try { $r=Invoke-WebRequest -Uri http://127.0.0.1:5173 -UseBasicParsing -TimeoutSec 1; if($r.StatusCode -lt 400){ exit 0 } } catch {}; Start-Sleep -Milliseconds 600 } while((Get-Date) -lt $deadline); exit 1"
 if errorlevel 1 echo [WARN] Vite not ready in time - Electron will fall back to the last build
 echo [INFO] Launching Electron (dev mode) ...
-set "SC_PATH=%SC_DIR%\BossClaw-Dev.lnk"
-powershell -NoProfile -Command "$ws=New-Object -ComObject WScript.Shell; $sc=$ws.CreateShortcut('%SC_PATH%'); $sc.TargetPath='%ELECTRON_EXE%'; $sc.Arguments='. --dev %NO_SANDBOX% %AGENT_FLAG%'; $sc.WorkingDirectory='%APP_DIR%'; $sc.IconLocation='%ICON_PATH%,0'; $sc.Description='BossClaw (Dev)'; $sc.Save()" >nul 2>&1
+set "SC_PATH=%SC_DIR%\OfferClaw-Dev.lnk"
+powershell -NoProfile -Command "$ws=New-Object -ComObject WScript.Shell; $sc=$ws.CreateShortcut('%SC_PATH%'); $sc.TargetPath='%ELECTRON_EXE%'; $sc.Arguments='. --dev %NO_SANDBOX% %AGENT_FLAG%'; $sc.WorkingDirectory='%APP_DIR%'; $sc.IconLocation='%ICON_PATH%,0'; $sc.Description='OfferClaw (Dev)'; $sc.Save()" >nul 2>&1
 if exist "%SC_PATH%" (
   start "" "%SC_PATH%"
 ) else (
   echo [WARN] Shortcut creation failed, falling back to direct launch ...
   start "" "%ELECTRON_EXE%" . --dev %NO_SANDBOX% %AGENT_FLAG%
 )
-echo [OK] BossClaw launched in background. Close it from the taskbar or Task Manager.
+echo [OK] OfferClaw launched in background. Close it from the taskbar or Task Manager.
 if defined VISIBLE pause
 exit /b 0
 
@@ -136,6 +136,6 @@ echo [ERROR] %ERRMSG%
 if defined VISIBLE (
     pause
 ) else (
-    powershell -NoProfile -Command "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.MessageBox]::Show('%ERRMSG%','BossClaw Error','OK','Error')" >nul 2>&1
+    powershell -NoProfile -Command "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.MessageBox]::Show('%ERRMSG%','OfferClaw Error','OK','Error')" >nul 2>&1
 )
 exit /b 1

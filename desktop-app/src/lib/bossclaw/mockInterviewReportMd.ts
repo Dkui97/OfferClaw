@@ -282,7 +282,7 @@ export function buildReportMarkdown(session: MockSession, opts: MarkdownOptions 
     }
   }
 
-  lines.push('---', '', `由 BossClaw 模拟面试生成 · 会话 ${s.id}`, '');
+  lines.push('---', '', `由 OfferClaw 模拟面试生成 · 会话 ${s.id}`, '');
   return lines.join('\n');
 }
 

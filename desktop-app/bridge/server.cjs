@@ -116,7 +116,7 @@ function buildReport(database) {
   const analyzed = events.filter((e) => String(e.message || '').startsWith('岗位分析完成'));
   const lines = sent.slice(0, 30).map((e) => `- ${e.data?.job?.title || '岗位'}${e.data?.job?.company ? ` · ${e.data.job.company}` : ''}`);
   return [
-    `BossClaw 求职日报｜${today}`, '', `成功沟通：${sent.length}`, `沟通失败：${failed.length}`,
+    `OfferClaw 求职日报｜${today}`, '', `成功沟通：${sent.length}`, `沟通失败：${failed.length}`,
     `岗位分析：${analyzed.length}`, `运行事件：${events.length}`, '',
     ...(lines.length ? lines : ['- 暂无成功沟通记录']), '', 'ByChris',
   ].join('\n');
