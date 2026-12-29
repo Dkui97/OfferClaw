@@ -126,6 +126,10 @@ export default function Resume() {
   const setProfileDraft = useDataStore((s) => s.setProfileDraft);
   const storeGreetingPrompt = useDataStore((s) => s.greetingPrompt);
   const setGreetingPromptStore = useDataStore((s) => s.setGreetingPrompt);
+  // 预览结果持久化在 store（不再只放组件局部 state）：避免刷新/重挂载后已生成的招呼语丢失
+  const previewGreeting = useDataStore((s) => s.greetingPreview);
+  const previewMeta = useDataStore((s) => s.greetingPreviewMeta);
+  const setGreetingPreview = useDataStore((s) => s.setGreetingPreview);
   const config = useSettingsStore((s) => s.config);
   const [busy, setBusy] = useState(false);
   const [busyMsg, setBusyMsg] = useState('');
@@ -133,8 +137,6 @@ export default function Resume() {
   const [draft, setDraft] = useState<ProfileDraft | null>(profileDraft);
   const [warnings, setWarnings] = useState<string[]>([]);
   const [method, setMethod] = useState('');
-  const [previewGreeting, setPreviewGreeting] = useState('');
-  const [previewMeta, setPreviewMeta] = useState<{ method: string; warning?: string } | null>(null);
   const [greetingBusy, setGreetingBusy] = useState(false);
   const [customPrompt, setCustomPrompt] = useState(storeGreetingPrompt || DEFAULT_ANALYZE_GREETING_INSTRUCTIONS);
   // 打招呼语提示词的「默认值」动态取自 skills/greetings/SKILL.md（读不到才回退内置常量），
@@ -326,8 +328,7 @@ export default function Resume() {
         message.success(`已解析简历文本（${result.method}），可点击「生成职业画像」。`);
       }
       // 新简历导入后清空旧打招呼语预览
-      setPreviewGreeting('');
-      setPreviewMeta(null);
+      setGreetingPreview('', null);
     } catch (err: any) {
       setWarnings((w) => [...w, err?.message || '解析失败']);
       message.error(err?.message || '解析失败');
@@ -400,8 +401,8 @@ export default function Resume() {
         skipHardBlockShortCircuit: true,
       });
       const isLocal = analysis.scoreSource === 'local';
-      setPreviewGreeting(analysis.greeting);
-      setPreviewMeta(
+      setGreetingPreview(
+        analysis.greeting,
         isLocal
           ? {
               method: 'local',
@@ -422,8 +423,10 @@ export default function Resume() {
       const job: JobMeta = { title: testJobTitle.trim() || '测试岗位', description: testJobDesc.trim(), company: '' };
       const local = fallbackApplicantGreeting(job, useDataStore.getState().profile);
       const reason = String(err?.message || '未知原因');
-      setPreviewGreeting(local);
-      setPreviewMeta({ method: 'local', warning: `${reason.includes('职业画像') ? reason : `AI 生成失败（${reason}）`}，已回退本地规则打招呼语。` });
+      setGreetingPreview(
+        local,
+        { method: 'local', warning: `${reason.includes('职业画像') ? reason : `AI 生成失败（${reason}）`}，已回退本地规则打招呼语。` }
+      );
       message.warning(reason.includes('职业画像') ? '请先生成并保存职业画像，再预览招呼语' : '未生成 AI 招呼语，已回退本地规则');
     } finally {
       setGreetingBusy(false);
@@ -803,7 +806,7 @@ export default function Resume() {
                       {previewMeta?.method === 'ai' ? 'AI 生成' : '本地兜底'}
                     </Tag>
                     <Button size="small" type="text" icon={<CopyOutlined />} onClick={() => onCopyGreeting(previewGreeting)}>复制</Button>
-                    <Button size="small" type="text" onClick={() => { setPreviewGreeting(''); setPreviewMeta(null); }}>清空</Button>
+                    <Button size="small" type="text" onClick={() => setGreetingPreview('', null)}>清空</Button>
                   </>
                 )}
               </div>

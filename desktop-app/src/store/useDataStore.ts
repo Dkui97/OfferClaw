@@ -66,6 +66,11 @@ interface DataState {
   /** 简历中心「打招呼语提示词」输入框内容（持久化）。
    *  生成时的提示词来源优先级：① skill（greetings 技能，含用户自定义技能）→ ② 本输入框内容 → ③ 都不满足则本地规则。 */
   greetingPrompt: string;
+  /** 简历中心「打招呼语预览」的生成结果（持久化）：此前仅存在页面组件局部 state 中，
+   *  应用重启 / 整页刷新（含设置页导入、恢复备份触发的 reload）/ 组件重挂载（开发态 HMR）后即丢失。 */
+  greetingPreview: string;
+  /** 打招呼语预览的来源标记与告警（与 greetingPreview 成对持久化） */
+  greetingPreviewMeta: { method: string; warning?: string } | null;
   /** 沟通信息（持久化）：用户自行填写的面试时间/到岗时间等真实信息，AI 跟聊回复 HR 时引用；留空则维持原回复行为 */
   communicationInfo: string;
   profile: Profile | null;
@@ -88,6 +93,7 @@ interface DataState {
   removeImageResume: (id: string) => void;
   setGreetings: (items: string[]) => void;
   setGreetingPrompt: (prompt: string) => void;
+  setGreetingPreview: (greeting: string, meta: { method: string; warning?: string } | null) => void;
   setCommunicationInfo: (info: string) => void;
   setProfile: (p: Profile | null) => void;
   setProfileDraft: (d: ProfileDraft | null) => void;
@@ -137,6 +143,8 @@ export const useDataStore = create<DataState>()(
       imageResumes: [],
       greetings: [],
       greetingPrompt: '',
+      greetingPreview: '',
+      greetingPreviewMeta: null,
       communicationInfo: '',
       profile: DEFAULT_PROFILE,
       profileDraft: DEFAULT_PROFILE_DRAFT,
@@ -181,6 +189,8 @@ export const useDataStore = create<DataState>()(
       removeImageResume: (id) => set((s) => ({ imageResumes: s.imageResumes.filter((r) => r.id !== id) })),
       setGreetings: (items) => set({ greetings: Array.isArray(items) ? items.filter((g) => String(g || '').trim().length >= 8) : [] }),
       setGreetingPrompt: (prompt) => set({ greetingPrompt: String(prompt || '').trim() }),
+      setGreetingPreview: (greeting, meta) =>
+        set({ greetingPreview: String(greeting || ''), greetingPreviewMeta: meta || null }),
       setCommunicationInfo: (info) => set({ communicationInfo: String(info || '') }),
       setProfile: (p) => set({ profile: p }),
       setProfileDraft: (d) => set({ profileDraft: d }),
