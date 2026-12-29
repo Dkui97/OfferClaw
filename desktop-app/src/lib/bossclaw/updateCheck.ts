@@ -12,7 +12,7 @@
 
 import { electronApi } from '@/lib/electronApi';
 
-const REPO = 'YanQuan-dozzy/Boss-Claw';
+const REPO = 'Dkui97/OfferClaw';
 const RELEASES_API = `https://api.github.com/repos/${REPO}/releases/latest`;
 const RELEASES_PAGE = `https://github.com/${REPO}/releases/latest`;
 const CACHE_KEY = 'bossclaw-update-check';

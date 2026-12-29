@@ -106,7 +106,7 @@ try {
     status: 200,
     text: JSON.stringify({
       tag_name: 'v2.7.0',
-      html_url: 'https://github.com/YanQuan-dozzy/Boss-Claw/releases/tag/v2.7.0',
+      html_url: 'https://github.com/Dkui97/OfferClaw/releases/tag/v2.7.0',
       published_at: '2026-11-01T00:00:00Z',
     }),
   };
@@ -114,8 +114,9 @@ try {
   ok('有更新：ok=true', r1.ok === true, JSON.stringify(r1));
   check('有更新：latest 去掉 v 前缀', r1.latest, '2.7.0');
   check('有更新：hasUpdate=true', r1.hasUpdate, true);
-  check('有更新：取 html_url', r1.url, 'https://github.com/YanQuan-dozzy/Boss-Claw/releases/tag/v2.7.0');
+  check('有更新：取 html_url', r1.url, 'https://github.com/Dkui97/OfferClaw/releases/tag/v2.7.0');
   ok('有更新：请求的是 releases/latest 接口', String(globalThis.__lastUrl).endsWith('/releases/latest'), String(globalThis.__lastUrl));
+  ok('有更新：请求的是 Dkui97/OfferClaw 仓库', String(globalThis.__lastUrl).includes('/repos/Dkui97/OfferClaw/'), String(globalThis.__lastUrl));
 
   // 3.2 同版本 → 不提示更新
   globalThis.__fetchResult = { ok: true, status: 200, text: JSON.stringify({ tag_name: 'v2.6.1' }) };
