@@ -24,7 +24,7 @@ async function load() {
   const outfile = join(dir, 'bundle.cjs');
   await build({
     stdin: {
-      contents: "export * from './src/lib/bossclaw/riskAlert.ts';\nexport * as bus from './src/lib/bossclaw/riskBus.ts';",
+      contents: "export * from './src/lib/bossclaw/riskAlert.ts';\nexport * as bus from './src/lib/bossclaw/riskBus.ts';\nexport * as safety from './src/lib/bossclaw/safety.ts';",
       resolveDir: root,
       loader: 'ts',
     },
@@ -167,6 +167,31 @@ const stepsOf = (a) => a.steps.join('｜');
   eq('退订后不再收到', got.length, before);
 }
 
+// ===== L. 瞬时环境检查页（BOSS 登录后 security.html?code=37）：只延迟上报，不改变风险级别 =====
+{
+  const S = R.safety;
+  const checkUrl =
+    'https://www.zhipin.com/web/passport/zp/security.html?callbackUrl=https%3A%2F%2Fwww.zhipin.com%2Fweb%2Fgeek%2Fjobs' +
+    '&appName=zhipin_geek_spa_web&code=37&seed=LHDL&ts=1798536082587&name=b959db78' +
+    '&srcReferer=https%3A%2F%2Fwww.zhipin.com%2Fweb%2Fuser%2F%3Fka%3Dheader-login';
+  const landedUrl = 'https://www.zhipin.com/web/geek/jobs?_security_check=1_1798536083341';
+  ok('L1 登录后瞬时检查页识别为自动通过型', S.isAutoPassEnvCheckUrl(checkUrl));
+  eq('L2 该 URL 的风险级别仍为 37 env（仅上报时机延后）', S.classifyRiskUrl(checkUrl)?.severity, 'env');
+  ok('L3 自动跳回后的业务页不识别为检查页', !S.isAutoPassEnvCheckUrl(landedUrl));
+  eq('L4 自动跳回后的业务页不触发风控', S.classifyRiskUrl(landedUrl), null);
+  ok('L5 其它风控 URL 不被豁免（security-check / verify-slider / code=32）',
+    !S.isAutoPassEnvCheckUrl('https://www.zhipin.com/web/common/security-check.html?seed=x') &&
+    !S.isAutoPassEnvCheckUrl('https://www.zhipin.com/web/user/verify-slider?x=1') &&
+    !S.isAutoPassEnvCheckUrl('https://www.zhipin.com/web/common/403.html?code=32'));
+  eq('L6 security-check 仍按 37 兜底分类', S.classifyRiskUrl('https://www.zhipin.com/web/common/security-check.html?seed=x')?.code, 37);
+  ok('L7 非 BOSS 域名 / 非 37 码 / 非检查页路径一律不识别',
+    !S.isAutoPassEnvCheckUrl('https://evil.example/web/passport/zp/security.html?code=37') &&
+    !S.isAutoPassEnvCheckUrl('https://www.zhipin.com/web/passport/zp/security.html?code=35') &&
+    !S.isAutoPassEnvCheckUrl('https://www.zhipin.com/web/passport/zp/security.html?seed=x') &&
+    !S.isAutoPassEnvCheckUrl('https://www.zhipin.com/web/geek/jobs?code=37') &&
+    !S.isAutoPassEnvCheckUrl('not a url'));
+}
+
 // ===== K. 静态接线守卫：提示链路被删/被绕过时必须红（文案对了但没接到界面等于没有）=====
 {
   const read = (p) => readFileSync(join(root, p), 'utf8');
@@ -183,6 +208,8 @@ const stepsOf = (a) => a.steps.join('｜');
   ok('AutomChat 通道也发布风控（否则后台被拦无人知）', /source: 'auto-chat'/.test(autochat));
   ok('跟聊监听通道也发布风控', /source: 'watch'/.test(autochat));
   ok('浏览器上报风控时带 tabId（弹框才能定位到被拦页）', /onRiskRedirect\?\.\(\{[^}]*tabId \}\)/.test(browser));
+  ok('浏览器对瞬时检查页延迟复核后再上报 37（不得导航瞬间熔断）',
+    /isAutoPassEnvCheckUrl\(url\)/.test(browser) && /ENV_CHECK_SETTLE_MS/.test(browser) && /riskDeferTimersRef/.test(browser));
   ok('浏览器暴露 activateTab 供弹框主按钮使用', /activateTab,/.test(browser) && /activateTab\?:/.test(browser));
   ok('通知模块提供风控专用入口', /export function notifyRiskAlert/.test(notify));
   ok('默认采集节奏已收紧到 6 秒', /collectSpeedMs: 6000/.test(defaults));

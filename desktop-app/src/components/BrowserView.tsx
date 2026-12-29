@@ -30,7 +30,7 @@ import { useAppStore } from '@/store/useAppStore';
 import { useSettingsStore } from '@/store/useSettingsStore';
 import electronApi from '@/lib/electronApi';
 import { PLATFORM_META, PLATFORM_IDS, PLATFORM_CHIP_PALETTE, platformEnabled, resolvePlatform, type JobPlatform } from '@/lib/bossclaw/platforms';
-import { classifyRiskUrl } from '@/lib/bossclaw/safety';
+import { classifyRiskUrl, isAutoPassEnvCheckUrl } from '@/lib/bossclaw/safety';
 import { isWhitelistedUrl, whitelistSitesOf, WHITELIST_GROUPS, type BrowserSite as BrowserWhitelistSite } from '@/lib/bossclaw/browserWhitelist';
 import { registerBrowser, unregisterBrowser, type BrowserApplyOutcome } from '@/lib/browserRegistry';
 import CloakView from '@/components/CloakView';
@@ -54,6 +54,9 @@ type NewTabSelection = JobPlatform | typeof NEW_TAB_PAGE_URL;
 const LOADING_FADE_MS = 300;               // 淡出动画窗口（匹配 CSS transition 0.25s，略留余量）
 const HIDE_AFTER_DOM_READY_MS = 1800;      // dom-ready 后软兜底：给 SPA 首屏渲染窗口
 const HARD_HIDE_MS = 15000;                // 导航级硬兜底：加载挂起时遮罩最长展示时长
+// 瞬时「环境检查页」的收敛窗口：BOSS 登录后的 security.html?code=37 实测 <1s 自动跳回 callbackUrl；
+// 超过该窗口仍停留在检查页才按真实 env 37 上报（见 handleRegister 内 reportRiskUrl）。
+const ENV_CHECK_SETTLE_MS = 5000;
 
 // 加载动画徽标短名（方块内展示；未收录平台回退 label 去常见后缀）
 const PLATFORM_SHORT: Partial<Record<JobPlatform, string>> = {
@@ -163,7 +166,8 @@ interface Props {
   onJoinTask?: (info: { url: string; title: string }) => void;
   onJobExtracted?: (job: any) => void;
   onApplyStage?: (stage: string, data: any, tabId?: string) => void;
-  /** 导航到风控/验证重定向页（403.html?code=32 / verify-slider / security-check）时上报 */
+  /** 导航到风控/验证重定向页（403.html?code=32 / verify-slider / security-check）时上报。
+   *  例外：BOSS 登录后的瞬时环境检查页（security.html?code=37）延迟复核仍停留才上报。 */
   onRiskRedirect?: (data: { url: string; code: number | null; message: string; tabId?: string }) => void;
   onLoginState?: (data: any) => void;
   onCollectProgress?: (data: any) => void;
@@ -330,6 +334,22 @@ function BrowserViewImpl({ defaultPlatform = 'boss', onNavigate, onJoinTask, onJ
   });
   // 同一风控页可能连续触发多次导航事件（重定向链），去重避免重复叠加冷却
   const lastRiskUrlRef = useRef('');
+  // 瞬时环境检查页（security.html?code=37）的延迟复核：按 tabId 记录定时器与代际
+  // （代际递增令在途回调失效；新导航 / 关标签 / 卸载都必须清掉，避免误报或泄漏）。
+  const riskDeferTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+  const riskDeferSeqRef = useRef<Record<string, number>>({});
+  const cancelRiskDefer = useCallback((tabId: string) => {
+    const t = riskDeferTimersRef.current[tabId];
+    if (t) {
+      try { clearTimeout(t); } catch {}
+      delete riskDeferTimersRef.current[tabId];
+    }
+    riskDeferSeqRef.current[tabId] = (riskDeferSeqRef.current[tabId] || 0) + 1;
+  }, []);
+  useEffect(() => () => {
+    for (const t of Object.values(riskDeferTimersRef.current)) { try { clearTimeout(t); } catch {} }
+    riskDeferTimersRef.current = {};
+  }, []);
 
   // ===== onNavigate 变化去重：webview 高频回传 nav（URL/标题未变的导航事件、SPA 内重复上报）=====
   // 若每次都调用，Workbench 的 setNav 会以新对象触发整树重渲染（该页是最大组件之一）。
@@ -469,6 +489,7 @@ function BrowserViewImpl({ defaultPlatform = 'boss', onNavigate, onJoinTask, onJ
       delete webviewEls.current[tabId];
       delete preloadReady.current[tabId];
       delete registeredTabs.current[tabId];
+      cancelRiskDefer(tabId);
       return;
     }
     webviewEls.current[tabId] = el;
@@ -637,6 +658,30 @@ function BrowserViewImpl({ defaultPlatform = 'boss', onNavigate, onJoinTask, onJ
     // 403.html?code=32 / verify-slider / security-check：此前这些 URL 只留下 ERR_ABORTED 噪音，
     // 上层从未收到风控信号，冷却 / 降频 / 重登入口都不会触发。
     const reportRiskUrl = (url: string) => {
+      // 任何新的主导航都作废此前挂起的瞬时检查页复核（页面已经往前走 / 跳到别的风控页）
+      cancelRiskDefer(tabId);
+
+      // 例外：BOSS 登录后的环境检查页（security.html?code=37）是自动通过的瞬时中转。
+      // 实测登录成功后 0.75s 即自动回到业务页；若在导航瞬间就按 37 熔断，会把「登录成功」
+      // 误判成「环境异常」并空锁 30 分钟。延迟复核：窗口内跳走 = 检查通过，不上报；
+      // 仍停留在检查页才按真实 37 上报（级别与冷却不变）。
+      if (isAutoPassEnvCheckUrl(url)) {
+        const seq = riskDeferSeqRef.current[tabId];
+        riskDeferTimersRef.current[tabId] = setTimeout(() => {
+          delete riskDeferTimersRef.current[tabId];
+          if (riskDeferSeqRef.current[tabId] !== seq) return; // 期间又有导航：交新导航处理
+          let cur = '';
+          try { cur = String(el.getURL?.() || ''); } catch { cur = ''; }
+          if (!cur) cur = String(tabsRef.current.find((t) => t.id === tabId)?.url || '');
+          if (!cur || !isAutoPassEnvCheckUrl(cur)) return; // 已自动跳走（或标签已销毁）：检查通过，不上报
+          const risk = classifyRiskUrl(url);
+          if (!risk || lastRiskUrlRef.current === url) return;
+          lastRiskUrlRef.current = url;
+          callbacksRef.current.onRiskRedirect?.({ url, code: risk.code ?? null, message: risk.message, tabId });
+        }, ENV_CHECK_SETTLE_MS);
+        return;
+      }
+
       const risk = classifyRiskUrl(url);
       if (!risk || lastRiskUrlRef.current === url) return;
       lastRiskUrlRef.current = url;
@@ -688,7 +733,7 @@ function BrowserViewImpl({ defaultPlatform = 'boss', onNavigate, onJoinTask, onJ
     // 表现为智联等站点的 target=_blank 链接「点了没反应」。真正处理在主进程
     // did-attach-webview 的 guest.setWindowOpenHandler：http(s) 弹窗在当前标签内 loadURL，
     // 其余 deny。此处不再挂无效监听。
-  }, [patchTab, touchTab, reportNavigate, forceResizeWebview]); // 四个都是 `[]` 依赖的稳定 useCallback，列入不会引起重建
+  }, [patchTab, touchTab, reportNavigate, forceResizeWebview, cancelRiskDefer]); // 均为 `[]` 依赖的稳定 useCallback，列入不会引起重建
 
   // ===== 每标签一个「身份稳定」的 ref 回调 =====
   // 根因（非 BOSS「一键投递」恒报「详情页加载超时」）：
@@ -853,6 +898,7 @@ function BrowserViewImpl({ defaultPlatform = 'boss', onNavigate, onJoinTask, onJ
   const closeTab = useCallback((id: string) => {
     const target = tabsRef.current.find((t) => t.id === id);
     if (!target) return;
+    cancelRiskDefer(id);
     const hasOthers = tabsRef.current.length > 1;
     if (!hasOthers) {
       // 最后一个标签：退化为占位（导航回当前默认平台首页，保留一个 webview/登录态）
@@ -882,7 +928,7 @@ function BrowserViewImpl({ defaultPlatform = 'boss', onNavigate, onJoinTask, onJ
       const nextMain = tabsRef.current.find((t) => t.id !== id);
       setActiveId(nextMain?.id || tabsRef.current[0]?.id || '');
     }
-  }, [patchTab, newTabPlatform]);
+  }, [patchTab, newTabPlatform, cancelRiskDefer]);
 
   const closeTabById = useCallback((id?: string) => {
     closeTab(id || activeIdRef.current);

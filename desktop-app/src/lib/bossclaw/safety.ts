@@ -79,6 +79,28 @@ export function classifyRiskUrl(url: string): RiskSignal | null {
   return null;
 }
 
+/**
+ * BOSS「自动通过型环境检查页」URL 判定（登录后的瞬时中转，不是最终风控结果）。
+ *
+ * 形态：`https://www.zhipin.com/web/passport/zp/security.html?callbackUrl=...&code=37&seed=...&name=...&ts=...`
+ * 页面会加载 security-js 计算并写入 __zp_stoken__，随后自动跳回 callbackUrl（通常带 `_security_check=1_...`）。
+ * 实测（2026-12-29）：扫码登录成功后进入该页，0.75s 后即自动回到 `/web/geek/jobs?_security_check=1_...`，
+ * 登录实际成功；若像其它风控 URL 一样在导航瞬间就按 37 熔断，会被误判成「环境异常」并空锁 30 分钟。
+ *
+ * 调用方约束：命中本函数时**不能立即**按 37 上报，须延迟复核最终 URL 仍停在检查页才上报；
+ * 其余风控 URL（403?code=32 / verify-slider / security-check 等）仍由 classifyRiskUrl 立即上报。
+ */
+export function isAutoPassEnvCheckUrl(url: string): boolean {
+  try {
+    const u = new URL(String(url || ''));
+    if (!/(^|\.)zhipin\.com$/i.test(u.hostname)) return false;
+    if (!/^\/web\/passport\/zp\/security\.html$/i.test(u.pathname)) return false;
+    return u.searchParams.get('code') === '37';
+  } catch {
+    return false;
+  }
+}
+
 /** 按页面文本分类风险信号（webview 回传的正文文本） */
 export function classifyRiskText(text: string): RiskSignal | null {
   const t = String(text || '');
