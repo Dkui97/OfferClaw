@@ -1108,6 +1108,43 @@ function sendButton(input, opts = {}) {
 function normalizeChatText(t) {
   return String(t || '').replace(/[\u200b\u200c\u2060\ufeff]/g, '').replace(/\s+/g, ' ').trim();
 }
+
+// ===== 会话身份归一（contextMatchesJob / 招聘者姓名提取共用）=====
+// BOSS 详情页的招聘者节点常把「活跃度 / 角色」与姓名渲染在同一容器里，DOM 实测
+// textOf 得到「李太颖 刚刚活跃」「郑女士 2周内活跃」「饶女士 3日内活跃」；
+// 列表卡公司名还会被页面截断成「天亿信科技开发有...」。
+// 若原样做 header.includes()，HR 名永远对不上 → 误判「当前会话与岗位不匹配」而停发。
+const RECRUITER_STATUS_RE = /(?:\s*(?:刚刚活跃|今日活跃|昨日活跃|本周活跃|本月活跃|半年前活跃|\d+\s*(?:分钟|小时|天|日|周|月|年)(?:内|前)?活跃|在线|离线))+\s*$/;
+const RECRUITER_ROLE_RE = /(?:\s*(?:招聘者|招聘方|招聘专员|招聘经理|招聘主管|人事行政|人事专员|人事助理|人事经理|人事主管|人事|HRBP|HR|Boss))+$/i;
+/** 招聘者姓名清洗：剥掉尾部活跃度/角色后缀与残留分隔符（「李太颖 刚刚活跃」→「李太颖」） */
+function cleanRecruiterName(raw) {
+  let s = normalizeChatText(raw);
+  for (let i = 0; i < 3; i += 1) {
+    const next = s.replace(RECRUITER_STATUS_RE, '').replace(RECRUITER_ROLE_RE, '')
+      .replace(/[\s·•・,，、\-—_\/\\|]+$/, '').trim();
+    if (next === s) break;
+    s = next;
+  }
+  return s.slice(0, 30);
+}
+/** 紧凑身份串：去零宽/空白/标点/连字符并转小写（「北京朗逸医疗科技 · 招聘者」→「北京朗逸医疗科技招聘者」） */
+function compactChatIdentity(value) {
+  return String(value || '')
+    .replace(/[\u200b\u200c\u2060\ufeff]/g, '')
+    .replace(/[\s·•・,，.。;；:：、()（）\[\]【】\-—_\/\\|"'“”‘’]/g, '')
+    .toLowerCase();
+}
+const COMPANY_LEGAL_SUFFIX_RE = /(?:有限责任公司|股份有限公司|有限公司|股份公司|集团有限公司|集团|公司)$/;
+/** 公司名归一：去省略号（列表卡截断）→ 紧凑串 → 剥法定后缀（「离线测试公司」→「离线测试」） */
+function compactChatCompany(value) {
+  let s = compactChatIdentity(String(value || '').replace(/(?:\.{3}|…)+\s*$/, ''));
+  for (let i = 0; i < 2; i += 1) {
+    const next = s.replace(COMPANY_LEGAL_SUFFIX_RE, '');
+    if (next === s) break;
+    s = next;
+  }
+  return s;
+}
 // 聚焦聊天输入框并仅选中/清空「编辑区内」内容（严禁 webContents.selectAll——会把整页文本选中变蓝），
 // 返回真实可编辑节点；后续仍用可信 insertText（isTrusted）在编辑区光标处插入。
 function focusEditableScoped(input) {
@@ -1308,16 +1345,24 @@ function confirmEditorCleared(context) {
 
 // 队列岗位进入的必须是「对应会话」：会话头文本要能对上岗位的 HR 名或公司。
 // 产品口径：只做判定，不点击左侧会话列表、不自行切换会话；对不上就停发（可重试，不转人工）。
+// 比对前两侧都做身份归一：HR 名剥掉「刚刚活跃/在线/招聘者」等后缀，公司名剥掉
+// 省略号（列表卡截断）与「有限公司」等法定后缀，并去空白/标点后做子串比对。
 const GENERIC_RECRUITER_NAME = /^(hr|hrbp|boss|招聘者|招聘专员|人事|人事专员|先生|女士)$/i;
 function contextMatchesJob(context, job) {
-  const header = normalizeChatText(textOf(context?.header));
-  if (!header) return false;
-  const name = normalizeChatText(job?.recruiterName);
-  const company = normalizeChatText(job?.company);
-  const usableName = name && !GENERIC_RECRUITER_NAME.test(name) ? name : '';
+  const headerRaw = normalizeChatText(textOf(context?.header));
+  if (!headerRaw) return false;
+  const header = compactChatIdentity(headerRaw);
+  const name = cleanRecruiterName(job?.recruiterName);
+  const nameKey = compactChatIdentity(name);
+  const usableName = nameKey && !GENERIC_RECRUITER_NAME.test(name) && !GENERIC_RECRUITER_NAME.test(nameKey) ? nameKey : '';
+  const companyRaw = normalizeChatText(job?.company);
+  const truncatedCompany = /(?:\.{3}|…)\s*$/.test(companyRaw);
+  const companyKey = compactChatCompany(companyRaw);
+  // 被页面截断的公司名只剩前缀：前缀必须足够长（≥4）才作为线索，避免短前缀误配。
+  const usableCompany = companyKey.length >= (truncatedCompany ? 4 : 2) ? companyKey : '';
   // 没有任何可用于判定的身份字段时保持原行为（不额外拦截）。
-  if (!usableName && !company) return true;
-  return Boolean((company && header.includes(company)) || (usableName && header.includes(usableName)));
+  if (!usableName && !usableCompany) return true;
+  return Boolean((usableName && header.includes(usableName)) || (usableCompany && header.includes(usableCompany)));
 }
 
 async function sendChatMessage(context, greeting, before) {
@@ -2402,9 +2447,10 @@ function extractJobDetail(card) {
   // 永远返回 0，新鲜度维度实际失效。形态：卡片/详情面板的「刚刚更新」「今日更新」
   // 「N天前更新」「本周更新」「更新于 08-10」等，取首个命中。
   const publishTime = extractPublishTime(cardText, detailText);
-  // 招聘方姓名（job-claw-main detailRecruiterIdentity 口径）
-  const recruiterName = textOf(root?.querySelector('[class*="boss-name"],[class*="bossName"],[class*="recruiter-name"],[class*="job-boss"] [class*="name"],[class*="boss-info"] [class*="name"]'))
-    || '';
+  // 招聘方姓名（job-claw-main detailRecruiterIdentity 口径）：
+  // BOSS 详情页的姓名节点常连活跃度/角色一起返回（「李太颖 刚刚活跃」），入库前剥掉后缀，
+  // 否则后续会话身份比对（contextMatchesJob）拿脏名字去对聊天页头部，永远对不上。
+  const recruiterName = cleanRecruiterName(textOf(root?.querySelector('[class*="boss-name"],[class*="bossName"],[class*="recruiter-name"],[class*="job-boss"] [class*="name"],[class*="boss-info"] [class*="name"]')));
   // 薪资兜底正则同样跑在「还原混淆后」的文本上；title/company 亦做还原，避免把 PUA 写进库
   const salaryMatch = matchSalaryText(decodeSalaryDigits(`${cardText} ${detailText}`));
   const token = jobUrlToken(anchor?.href || '');

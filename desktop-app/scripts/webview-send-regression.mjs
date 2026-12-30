@@ -224,6 +224,7 @@ window.h = {
   dialogConfirm: confirmDialogGreeting,
   startDialog: startChatDialog,
   contextMatchesJob,
+  cleanRecruiterName,
   confirm: confirmOwnMessage,
   baseline: captureOwnMessages,
   current: currentChatSendInput,
@@ -829,6 +830,32 @@ test('context identity matches by company or non-generic HR name', () => {
 test('generic HR title alone cannot prove the conversation identity', () => {
   const h = window.h, ctx = h.context();
   h.equal(h.contextMatchesJob(ctx, { recruiterName: 'HR', company: '另一家公司' }), false, 'generic HR must not match any header');
+}, 'conversation');
+// 线上实测采集结果：BOSS 详情页的招聘者节点把活跃度一起返回（「李太颖 刚刚活跃」「郑女士 2周内活跃」
+// 「饶女士 3日内活跃」），原样 header.includes 永远对不上聊天页头部 → 误判「当前会话与岗位不匹配」。
+test('recruiter name collected with activity status still matches the chat header', () => {
+  const h = window.h, ctx = h.context();
+  h.assert(ctx, 'context');
+  for (const recruiterName of ['测试 HR 甲 刚刚活跃', '测试 HR 甲 3日内活跃', '测试 HR 甲 2周内活跃', '测试 HR 甲 在线', '测试 HR 甲 本月活跃', '测试 HR 甲 招聘者']) {
+    h.equal(h.contextMatchesJob(ctx, { recruiterName }), true, 'status/role suffix stripped: ' + recruiterName);
+    // 公司不一致时仍能凭归一后的 HR 名匹配（证明 HR 名比对本身生效）
+    h.equal(h.contextMatchesJob(ctx, { recruiterName, company: '另一家完全不同公司' }), true, 'HR name alone matches: ' + recruiterName);
+  }
+  h.equal(h.cleanRecruiterName('李太颖 刚刚活跃'), '李太颖', 'clean status');
+  h.equal(h.cleanRecruiterName('郑女士 2周内活跃'), '郑女士', 'clean day-week status');
+  h.equal(h.cleanRecruiterName('李太颖 刚刚活跃 招聘者'), '李太颖', 'clean status then role');
+  h.equal(h.cleanRecruiterName('HR 刚刚活跃'), '', 'role-only name reduces to empty');
+}, 'conversation');
+test('truncated company from the job card still matches the full header company', () => {
+  const h = window.h, ctx = h.context();
+  h.equal(h.contextMatchesJob(ctx, { company: '离线测试...' }), true, 'ASCII ellipsis prefix');
+  h.equal(h.contextMatchesJob(ctx, { company: '离线测试…' }), true, 'Unicode ellipsis prefix');
+  h.equal(h.contextMatchesJob(ctx, { company: '离线测试公司' }), true, 'legal suffix independent');
+}, 'conversation');
+test('dirty identity of another HR/company is still rejected', () => {
+  const h = window.h, ctx = h.context();
+  h.equal(h.contextMatchesJob(ctx, { recruiterName: '另一位 HR 刚刚活跃', company: '另一家公司' }), false, 'other HR with status rejected');
+  h.equal(h.contextMatchesJob(ctx, { recruiterName: 'HR 3日内活跃', company: '另一家公司' }), false, 'generic HR with status rejected');
 }, 'conversation');
 test('domApplyOnce stops before input when the conversation does not match the job', async () => {
   const h = window.h;
