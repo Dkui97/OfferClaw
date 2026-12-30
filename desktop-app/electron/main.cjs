@@ -30,6 +30,8 @@ const speechService = require('./speechService.cjs');
 // 克隆音色的参考音频存储（<userData>/speech/voices/）
 const speechVoiceRepo = require('./mockInterviewVoiceRepo.cjs');
 const speechVoicePack = require('./mockInterviewVoicePack.cjs');
+// 应用内自动更新（下载安装包 → 校验 → 按系统静默安装 / 打开安装器）
+const appUpdater = require('./updater.cjs');
 
 // ===== 轻量日志：仅在 BOSSCLAW_DEBUG=1 或开发模式写文件；正常情况只走 console =====
 // 延迟访问 app（顶层 require 时 app 可能尚未就绪），且不影响其它调用方读取 dlog。
@@ -1712,11 +1714,50 @@ ipcMain.on('jc:open-external', (_event, url) => {
   if (url && /^https?:\/\//.test(url)) shell.openExternal(url);
 });
 
-// 前端获取应用信息（名称、版本等）
+// 前端获取应用信息（名称、版本等）；附带平台信息供更新检查挑选对应系统的安装包
 safeHandle('jc:app-info', () => ({
   name: app.getName(),
   version: app.getVersion(),
+  platform: process.platform,
+  arch: process.arch,
+  packaged: app.isPackaged,
+  portable: Boolean(process.env.PORTABLE_EXECUTABLE_FILE),
 }));
+
+// ===== 应用内自动更新（类微信更新：下载 → 校验 → 按系统安装 → 自动重启）=====
+// 下载与安装均在主进程完成；渲染层只负责询问用户与展示进度（jc:app-update-progress）。
+safeHandle('jc:app-update-download', async (event, payload) => {
+  const sender = event.sender;
+  const onProgress = (p) => {
+    try { if (!sender.isDestroyed()) sender.send('jc:app-update-progress', p); } catch { /* 窗口已关闭 */ }
+  };
+  try {
+    return await appUpdater.downloadUpdate(payload, onProgress);
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+});
+
+safeHandle('jc:app-update-cancel', async () => {
+  try {
+    return appUpdater.cancelDownload();
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+});
+
+safeHandle('jc:app-update-install', async (_event, payload) => {
+  try {
+    const r = await appUpdater.installUpdate(payload);
+    if (r && r.ok && r.willQuit) {
+      // 稍等片刻让 IPC 响应与渲染层「正在安装」提示送达，再退出主进程交给安装器（安装器装完会自动拉起新版本）
+      setTimeout(() => { try { app.quit(); } catch { /* ignore */ } }, 900);
+    }
+    return r;
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+});
 
 // 读取「使用前必读」文档（首页「阅读使用文档」入口）。
 // 用户文档源统一为 desktop-app/resources/docs/（随应用分发）：

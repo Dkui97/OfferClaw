@@ -22,8 +22,19 @@ interface WorkBuddyModel {
 // 主窗口 preload 暴露的安全接口（electron/preload/app.cjs）
 interface ElectronBridgeApi {
   versions?: { electron?: string; chrome?: string; node?: string };
-  getAppInfo?: () => Promise<{ name: string; version: string }>;
+  getAppInfo?: () => Promise<{ name: string; version: string; platform?: string; arch?: string; packaged?: boolean; portable?: boolean }>;
   openExternal?: (url: string) => void;
+  // 应用内自动更新（主进程下载安装包 + 按系统安装；渲染层只询问与展示进度）
+  appUpdateDownload?: (payload: { version?: string; name?: string; url?: string; size?: number; sha256?: string }) => Promise<{
+    ok: boolean; canceled?: boolean; filePath?: string; bytes?: number; version?: string; name?: string; sha256?: string; reused?: boolean; error?: string;
+  }>;
+  appUpdateCancel?: () => Promise<{ ok: boolean; canceled?: boolean; error?: string }>;
+  appUpdateInstall?: (payload?: { filePath?: string }) => Promise<{
+    ok: boolean; willQuit?: boolean; mode?: string; message?: string; error?: string;
+  }>;
+  onAppUpdateProgress?: (callback: (progress: {
+    phase?: string; received?: number; total?: number; percent?: number; bytesPerSecond?: number;
+  }) => void) => () => void;
   // 读取「使用前必读」文档（首页「阅读使用文档」入口）
   readDoc?: () => Promise<{ ok: boolean; text?: string; file?: string; error?: string }>;
   bossLogin?: () => Promise<unknown>;

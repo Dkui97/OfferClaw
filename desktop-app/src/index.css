@@ -2447,6 +2447,305 @@ html[data-theme='dark'] .direction-tag {
   flex: 0 0 auto;
 }
 
+/* ===== 应用内自动更新（设置页「版本与更新」卡片 + 全局更新弹窗） ===== */
+.app-update-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.app-update-card__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.app-update-card__version {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.app-update-card__version-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--fg-muted);
+}
+
+.app-update-card__version-num {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--fg);
+  letter-spacing: 0.2px;
+  font-variant-numeric: tabular-nums;
+}
+
+.app-update-card__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* 固定最小高度：状态切换（空闲 → 检查中 → 下载进度 → 已是最新）不抖动 */
+.app-update-card__status {
+  min-height: 64px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--border);
+}
+
+.app-update-card__hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--fg-muted);
+}
+
+.app-update-card__hint .anticon {
+  font-size: 14px;
+}
+
+.app-update-card__hint.is-ok .anticon {
+  color: var(--status-success-strong);
+}
+
+.app-update-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-brand);
+  border-radius: 10px;
+  background: var(--accent-soft);
+}
+
+.app-update-banner__icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--card-bg);
+  color: var(--brand);
+  font-size: 14px;
+}
+
+.app-update-banner__text {
+  min-width: 0;
+}
+
+.app-update-banner__title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg);
+  line-height: 1.5;
+}
+
+.app-update-banner__desc {
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--fg-muted);
+}
+
+.app-update-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.app-update-progress__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 13px;
+  color: var(--fg);
+}
+
+.app-update-progress__percent {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--brand);
+}
+
+.app-update-progress .ant-progress {
+  margin: 2px 0;
+}
+
+.app-update-progress__meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--fg-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 更新弹窗 */
+.app-update-modal .ant-modal-content {
+  padding: 24px;
+  border-radius: var(--radius-modal);
+  background: var(--card-bg);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-lg);
+}
+
+.app-update-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.app-update-dialog__hero {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding-right: 24px;
+}
+
+.app-update-dialog__icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  font-size: 20px;
+  background: var(--accent-soft);
+  color: var(--brand);
+}
+
+.app-update-dialog__icon.is-success {
+  color: var(--status-success-strong);
+  background: rgba(var(--status-success-rgb), 0.12);
+}
+
+.app-update-dialog__icon.is-error {
+  color: var(--status-danger-strong);
+  background: rgba(var(--status-danger-rgb), 0.12);
+}
+
+.app-update-dialog__heading {
+  min-width: 0;
+}
+
+.app-update-dialog__title {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--fg);
+  line-height: 1.4;
+}
+
+.app-update-dialog__version {
+  color: var(--brand);
+}
+
+.app-update-dialog__sub {
+  margin-top: 2px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--fg-muted);
+}
+
+.app-update-dialog__note {
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--fg-muted);
+}
+
+.app-update-dialog__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.app-update-dialog__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: var(--card-bg);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--fg);
+  white-space: nowrap;
+}
+
+.app-update-dialog__chip .anticon {
+  font-size: 12px;
+  color: var(--brand);
+}
+
+.app-update-dialog__progress {
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+
+.app-update-dialog__progress-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 13px;
+  color: var(--fg);
+}
+
+.app-update-dialog__percent {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--brand);
+  font-variant-numeric: tabular-nums;
+}
+
+.app-update-dialog__progress .ant-progress {
+  margin: 6px 0 4px;
+}
+
+.app-update-dialog__progress-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--fg-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.app-update-dialog__hintline {
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--fg-muted);
+}
+
+.app-update-dialog__footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
 .field-group {
   margin-top: 16px;
   padding: 14px 16px;

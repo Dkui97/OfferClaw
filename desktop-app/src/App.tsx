@@ -7,7 +7,9 @@ import { bridgeStatus } from './lib/bridgeClient';
 import { checkAllPlatformsLogin } from './lib/bossLogin';
 import { clearAllData } from './lib/storage';
 import { ensureSkillsLoaded } from './lib/bossclaw/skills';
-import { checkForUpdatesDaily, openReleasesPage } from './lib/bossclaw/updateCheck';
+import { checkForUpdatesDaily } from './lib/bossclaw/updateCheck';
+import { useUpdateStore } from './store/useUpdateStore';
+import UpdateModal from './components/UpdateModal';
 import { useInterval } from './lib/hooks';
 import { startScheduler } from './lib/scheduler';
 import { useScheduleStore } from './store/useScheduleStore';
@@ -174,33 +176,38 @@ export default function App() {
   }, []);
 
   // 每日自动检查更新：进入应用后延迟 2 秒跑一次（避开首屏水合/资源竞争），
-  // 同一自然日只查一次（见 checkForUpdatesDaily），有新版本才用右上角通知提示。
-  // 只提示 + 给下载入口，不自动下载 / 替换程序文件（未签名 + asar:false，替换易被拦截且无法回退）。
+  // 同一自然日只查一次（见 checkForUpdatesDaily）。发现新版本用右上角通知询问，
+  // 用户点「立即更新」后由应用内自动下载、校验、安装并重启（不再跳转 GitHub）。
   useEffect(() => {
     let cancelled = false;
     const timer = window.setTimeout(() => {
       void checkForUpdatesDaily()
         .then((r) => {
           if (cancelled || !r?.ok || !r.hasUpdate) return;
+          const store = useUpdateStore.getState();
+          store.setResult(r);
           const key = 'bossclaw-update-available';
+          const hasAsset = Boolean(r.asset);
           notification.info({
             key,
             message: `发现新版本 v${r.latest}`,
-            description: `当前版本 v${r.current}。可前往发布页下载安装包，应用不会自动替换程序。`,
+            description: hasAsset
+              ? `当前版本 v${r.current}。点击「立即更新」，应用会自动下载并安装，完成后自动重启。`
+              : `当前版本 v${r.current}。当前系统暂未找到适配的安装包，请稍后再试。`,
             placement: 'topRight',
             duration: 0,
-            btn: (
+            btn: hasAsset ? (
               <Button
                 type="primary"
                 size="small"
                 onClick={() => {
-                  openReleasesPage(r.url);
                   notification.destroy(key);
+                  void store.startUpdate();
                 }}
               >
-                前往下载
+                立即更新
               </Button>
-            ),
+            ) : undefined,
           });
         })
         .catch(() => {});
@@ -440,6 +447,8 @@ export default function App() {
       {/* 侧边栏「当前动作」协调器：自动沟通后台常驻运行（AutoChat 页切走会卸载），
           由本组件统一上报「正在自动沟通」，优先级高于工作台投递/采集源 */}
       <ActionReporter />
+      {/* 全局更新弹窗：询问是否更新 / 下载校验进度 / 自动安装重启 */}
+      <UpdateModal />
     </div>
   );
 }

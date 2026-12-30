@@ -19,6 +19,7 @@ import {
   InputNumber,
   Modal,
   notification,
+  Progress,
   Segmented,
   Select,
   Slider,
@@ -91,7 +92,8 @@ import SpeechSettingsCard from '@/components/SpeechSettingsCard';
 import StorageUsageCard from '@/components/StorageUsageCard';
 import { bridgeStatus } from '@/lib/bridgeClient';
 import { electronApi } from '@/lib/electronApi';
-import { checkForUpdates, openReleasesPage, type UpdateCheckResult } from '@/lib/bossclaw/updateCheck';
+import { formatBytes } from '@/lib/bossclaw/updateCheck';
+import { useUpdateStore } from '@/store/useUpdateStore';
 import {
   getBackupDir,
   writeLocalBackup,
@@ -1008,10 +1010,17 @@ export default function Settings({ isVisible = true }: { isVisible?: boolean }) 
   // ===== 开机自启动 & 本地备份目录 =====
   const [autostart, setAutostart] = useState<boolean | null>(null);
   const [backupDir, setBackupDir] = useState('');
-  // ===== 版本与更新 =====
+  // ===== 版本与更新（全局 store：设置页卡片 / 启动通知 / 更新弹窗共用同一份状态）=====
   const [appVersion, setAppVersion] = useState('');
-  const [updateChecking, setUpdateChecking] = useState(false);
-  const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
+  const updatePhase = useUpdateStore((s) => s.phase);
+  const updateResult = useUpdateStore((s) => s.result);
+  const updateProgress = useUpdateStore((s) => s.progress);
+  const updateError = useUpdateStore((s) => s.error);
+  const updateDoneMessage = useUpdateStore((s) => s.doneMessage);
+  const checkUpdates = useUpdateStore((s) => s.check);
+  const promptUpdate = useUpdateStore((s) => s.promptUpdate);
+  const startUpdate = useUpdateStore((s) => s.startUpdate);
+  const cancelUpdate = useUpdateStore((s) => s.cancelDownload);
   useEffect(() => {
     electronApi.autostart
       .get()
@@ -1026,22 +1035,27 @@ export default function Settings({ isVisible = true }: { isVisible?: boolean }) 
     electronApi.getAppInfo().then((info) => setAppVersion(String(info?.version || ''))).catch(() => {});
   }, []);
 
-  // 检查更新：force=true 才能绕开 6 小时缓存（用户主动点了按钮就该真去查）
+  // 检查更新：force=true 才能绕开 6 小时缓存（用户主动点了按钮就该真去查）；
+  // 有新版本时弹出「是否立即更新」询问框，确认后由应用内自动下载安装，不再跳转网页。
   const onCheckUpdate = useCallback(async () => {
-    setUpdateChecking(true);
-    try {
-      const r = await checkForUpdates(true);
-      setUpdateResult(r);
-      if (!r.ok) message.warning(r.error || '检查更新失败');
-      else if (r.hasUpdate) message.success(`发现新版本 v${r.latest}`);
-      else message.success(`已是最新版本（v${r.current}）`);
-    } catch (e: unknown) {
-      setUpdateResult({ ok: false, current: appVersion, error: e instanceof Error ? e.message : String(e) });
-      message.warning('检查更新失败');
-    } finally {
-      setUpdateChecking(false);
-    }
-  }, [appVersion]);
+    const r = await checkUpdates(true);
+    if (!r.ok) message.warning(r.error || '检查更新失败');
+    else if (r.hasUpdate) promptUpdate(r);
+    else message.success(`已是最新版本（v${r.current}）`);
+  }, [checkUpdates, promptUpdate]);
+
+  // 版本卡片派生状态
+  const updateChecking = updatePhase === 'checking';
+  const updateBusy = updatePhase === 'downloading' || updatePhase === 'verifying' || updatePhase === 'installing';
+  const updatePct = Math.max(
+    0,
+    Math.min(100, Math.round(Number(updateProgress?.percent) || (updatePhase === 'installing' ? 100 : 0))),
+  );
+  const updateAsset = updateResult?.ok && updateResult.hasUpdate ? updateResult.asset : undefined;
+  const hasUpdate = Boolean(updateResult?.ok && updateResult.hasUpdate);
+  const updateReceived = Number(updateProgress?.received) || 0;
+  const updateTotal = Number(updateProgress?.total) || Number(updateAsset?.size) || 0;
+  const updateSpeed = Number(updateProgress?.bytesPerSecond) || 0;
 
   const onToggleAutostart = async (v: boolean) => {
     try {
@@ -1216,33 +1230,137 @@ export default function Settings({ isVisible = true }: { isVisible?: boolean }) 
                 </div>
                 版本与更新
               </div>
+              {updateBusy ? (
+                <Tag color="processing">{updatePhase === 'installing' ? '正在安装' : '正在更新'}</Tag>
+              ) : hasUpdate ? (
+                <Tag color="processing">发现新版本 v{updateResult?.latest}</Tag>
+              ) : updateResult?.ok && !updateResult.hasUpdate ? (
+                <Tag color="green">已是最新</Tag>
+              ) : null}
             </div>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
-              <span className="field-label">当前版本 {appVersion || '读取中…'}</span>
-              <Space>
-                {updateResult?.ok && updateResult.hasUpdate ? (
-                  <Button type="primary" onClick={() => openReleasesPage(updateResult.url)}>
-                    前往下载 v{updateResult.latest}
-                  </Button>
-                ) : null}
-                <Button icon={<SyncOutlined />} loading={updateChecking} onClick={onCheckUpdate}>
-                  检查更新
-                </Button>
-              </Space>
+            <div className="app-update-card">
+              <div className="app-update-card__row">
+                <div className="app-update-card__version">
+                  <span className="app-update-card__version-label">OfferClaw 桌面版</span>
+                  <span className="app-update-card__version-num">
+                    v{appVersion || updateResult?.current || '—'}
+                  </span>
+                </div>
+                <div className="app-update-card__actions">
+                  {updatePhase === 'downloading' || updatePhase === 'verifying' ? (
+                    <Button onClick={() => void cancelUpdate()} disabled={updatePhase === 'verifying'}>
+                      取消下载
+                    </Button>
+                  ) : updatePhase === 'installing' ? (
+                    <Button type="primary" icon={<SyncOutlined spin />} disabled>
+                      正在安装…
+                    </Button>
+                  ) : updatePhase === 'error' && hasUpdate && updateAsset ? (
+                    <Button type="primary" icon={<SyncOutlined />} onClick={() => void startUpdate()}>
+                      重试更新 v{updateResult?.latest}
+                    </Button>
+                  ) : hasUpdate && updateAsset && updatePhase === 'available' ? (
+                    <Button type="primary" icon={<DownloadOutlined />} onClick={() => void startUpdate()}>
+                      立即更新 v{updateResult?.latest}
+                    </Button>
+                  ) : (
+                    <Button icon={<SyncOutlined />} loading={updateChecking} onClick={onCheckUpdate}>
+                      检查更新
+                    </Button>
+                  )}
+                </div>
+              </div>
+              <div className="app-update-card__status" aria-live="polite">
+                {updatePhase === 'downloading' || updatePhase === 'verifying' ? (
+                  <div className="app-update-progress">
+                    <div className="app-update-progress__top">
+                      <span>
+                        {updatePhase === 'verifying' ? '正在校验安装包完整性…' : '正在下载更新安装包'}
+                      </span>
+                      <span className="app-update-progress__percent">{updatePct}%</span>
+                    </div>
+                    <Progress
+                      percent={updatePct}
+                      showInfo={false}
+                      strokeColor="var(--brand)"
+                      trailColor="var(--border)"
+                      strokeWidth={6}
+                      strokeLinecap="round"
+                    />
+                    <div className="app-update-progress__meta">
+                      <span>
+                        {updatePhase === 'verifying'
+                          ? '校验通过后自动开始安装'
+                          : updateTotal > 0
+                            ? `${formatBytes(updateReceived)} / ${formatBytes(updateTotal)}`
+                            : formatBytes(updateReceived)}
+                      </span>
+                      {updatePhase !== 'verifying' && updateSpeed > 0 ? (
+                        <span>{formatBytes(updateSpeed)}/s</span>
+                      ) : null}
+                    </div>
+                  </div>
+                ) : updatePhase === 'installing' ? (
+                  <div className="app-update-banner">
+                    <div className="app-update-banner__icon">
+                      <SyncOutlined spin />
+                    </div>
+                    <div className="app-update-banner__text">
+                      <div className="app-update-banner__title">正在安装更新并重启应用</div>
+                      <div className="app-update-banner__desc">
+                        请稍候，应用会自动重启完成更新，无需手动操作。
+                      </div>
+                    </div>
+                  </div>
+                ) : updatePhase === 'error' && updateError ? (
+                  <Alert type="error" showIcon message="更新未完成" description={updateError} />
+                ) : updatePhase === 'done' ? (
+                  <div className="app-update-banner">
+                    <div className="app-update-banner__icon">
+                      <CheckCircleOutlined />
+                    </div>
+                    <div className="app-update-banner__text">
+                      <div className="app-update-banner__title">安装程序已打开</div>
+                      <div className="app-update-banner__desc">
+                        {updateDoneMessage || '请按系统提示完成更新。'}
+                      </div>
+                    </div>
+                  </div>
+                ) : hasUpdate && updateAsset ? (
+                  <div className="app-update-banner">
+                    <div className="app-update-banner__icon">
+                      <ArrowUpOutlined />
+                    </div>
+                    <div className="app-update-banner__text">
+                      <div className="app-update-banner__title">发现新版本 v{updateResult?.latest}</div>
+                      <div className="app-update-banner__desc">
+                        当前 v{updateResult?.current}
+                        {updateAsset.size ? ` · 安装包约 ${formatBytes(updateAsset.size)}` : ''}
+                        ；点击「立即更新」后由应用自动下载、安装并重启。
+                      </div>
+                    </div>
+                  </div>
+                ) : hasUpdate && !updateAsset ? (
+                  <Alert
+                    type="warning"
+                    showIcon
+                    message="当前系统暂未找到适配的安装包"
+                    description="请稍后再试，或确认系统版本是否受支持。"
+                  />
+                ) : updateResult && !updateResult.ok ? (
+                  <Alert type="warning" showIcon message={updateResult.error || '检查更新失败'} />
+                ) : updateResult?.ok && !updateResult.hasUpdate ? (
+                  <div className="app-update-card__hint is-ok">
+                    <CheckCircleOutlined />
+                    已是最新版本（v{updateResult.current}），无需更新。
+                  </div>
+                ) : (
+                  <div className="app-update-card__hint">
+                    点击「检查更新」获取最新版本；发现新版本后可在应用内直接下载并自动安装。
+                  </div>
+                )}
+              </div>
             </div>
-            {updateResult && !updateResult.ok ? (
-              <Alert
-                style={{ marginTop: 12 }}
-                type="warning"
-                showIcon
-                message={updateResult.error || '检查更新失败'}
-              />
-            ) : null}
-            {updateResult?.ok && !updateResult.hasUpdate ? (
-              <Paragraph type="secondary" style={{ marginTop: 12, marginBottom: 0, fontSize: 13 }}>
-                已是最新版本（v{updateResult.current}）。
-              </Paragraph>
-            ) : null}
           </div>
 
           <div className="settings-section-card">

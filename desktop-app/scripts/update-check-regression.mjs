@@ -193,6 +193,87 @@ try {
   const d5 = await m.checkForUpdatesDaily();
   ok('每日检查：网络失败返回 ok=false', d5 && d5.ok === false, JSON.stringify(d5));
   check('每日检查：失败也记当天标记', store.get(AUTO_KEY), today);
+
+  // ===== 5. 应用内更新：安装包选择（按系统 / 架构 / 便携版） =====
+  const sampleAssets = [
+    {
+      name: 'OfferClaw-2.9.0-x64.exe',
+      browser_download_url: 'https://github.com/Dkui97/OfferClaw/releases/download/v2.9.0/OfferClaw-2.9.0-x64.exe',
+      size: 120000000,
+      digest: `sha256:${'a'.repeat(64)}`,
+    },
+    {
+      name: 'OfferClaw-2.9.0-x64.exe.blockmap',
+      browser_download_url: 'https://github.com/Dkui97/OfferClaw/releases/download/v2.9.0/OfferClaw-2.9.0-x64.exe.blockmap',
+      size: 100,
+    },
+    {
+      name: 'OfferClaw-2.9.0-portable.exe',
+      browser_download_url: 'https://github.com/Dkui97/OfferClaw/releases/download/v2.9.0/OfferClaw-2.9.0-portable.exe',
+      size: 118000000,
+    },
+    {
+      name: 'OfferClaw-2.9.0-arm64.dmg',
+      browser_download_url: 'https://github.com/Dkui97/OfferClaw/releases/download/v2.9.0/OfferClaw-2.9.0-arm64.dmg',
+      size: 110000000,
+    },
+    {
+      name: 'OfferClaw-2.9.0-x64.dmg',
+      browser_download_url: 'https://github.com/Dkui97/OfferClaw/releases/download/v2.9.0/OfferClaw-2.9.0-x64.dmg',
+      size: 112000000,
+    },
+    {
+      name: 'OfferClaw-2.9.0-arm64.zip',
+      browser_download_url: 'https://github.com/Dkui97/OfferClaw/releases/download/v2.9.0/OfferClaw-2.9.0-arm64.zip',
+      size: 109000000,
+    },
+    {
+      name: 'OfferClaw-2.9.0-x86_64.AppImage',
+      browser_download_url: 'https://github.com/Dkui97/OfferClaw/releases/download/v2.9.0/OfferClaw-2.9.0-x86_64.AppImage',
+      size: 105000000,
+    },
+    {
+      name: 'OfferClaw-2.9.0-amd64.deb',
+      browser_download_url: 'https://github.com/Dkui97/OfferClaw/releases/download/v2.9.0/OfferClaw-2.9.0-amd64.deb',
+      size: 106000000,
+    },
+  ];
+  const win = m.selectUpdateAsset(sampleAssets, 'win32', 'x64', { version: '2.9.0' });
+  check('win32 安装版选 NSIS exe（排除 portable / blockmap）', win && win.name, 'OfferClaw-2.9.0-x64.exe');
+  check('win32 解析 digest → sha256', win && win.sha256, 'a'.repeat(64));
+  check('win32 解析 size', win && win.size, 120000000);
+  const winPortable = m.selectUpdateAsset(sampleAssets, 'win32', 'x64', { portable: true, version: '2.9.0' });
+  check('win32 便携版选 portable exe', winPortable && winPortable.name, 'OfferClaw-2.9.0-portable.exe');
+  const macArm = m.selectUpdateAsset(sampleAssets, 'darwin', 'arm64', { version: '2.9.0' });
+  check('macOS arm64 选 dmg', macArm && macArm.name, 'OfferClaw-2.9.0-arm64.dmg');
+  const macX64 = m.selectUpdateAsset(sampleAssets, 'darwin', 'x64', { version: '2.9.0' });
+  check('macOS x64 选 dmg', macX64 && macX64.name, 'OfferClaw-2.9.0-x64.dmg');
+  const lin = m.selectUpdateAsset(sampleAssets, 'linux', 'x64', { version: '2.9.0' });
+  check('linux x64 优先 AppImage', lin && lin.name, 'OfferClaw-2.9.0-x86_64.AppImage');
+  check('架构不匹配返回 undefined', m.selectUpdateAsset(sampleAssets, 'win32', 'arm64', { version: '2.9.0' }), undefined);
+  check('版本不匹配返回 undefined', m.selectUpdateAsset(sampleAssets, 'win32', 'x64', { version: '2.8.9' }), undefined);
+  check('无 platform 返回 undefined', m.selectUpdateAsset(sampleAssets, '', 'x64', { version: '2.9.0' }), undefined);
+  check('formatBytes(0)', m.formatBytes(0), '0 B');
+  check('formatBytes(1.5MB)', m.formatBytes(1572864), '1.5 MB');
+  check('formatBytes(120MB)', m.formatBytes(120 * 1024 * 1024), '120 MB');
+
+  store.delete('bossclaw-update-check');
+  const prevGetAppInfo = globalThis.__electronApi.getAppInfo;
+  globalThis.__electronApi.getAppInfo = async () => ({
+    name: 'OfferClaw', version: '2.6.1', platform: 'win32', arch: 'x64', portable: false,
+  });
+  globalThis.__fetchResult = {
+    ok: true,
+    status: 200,
+    text: JSON.stringify({
+      tag_name: 'v2.9.0',
+      html_url: 'https://github.com/Dkui97/OfferClaw/releases/tag/v2.9.0',
+      assets: sampleAssets,
+    }),
+  };
+  const r7 = await m.checkForUpdates(true);
+  check('检查结果带匹配当前系统的安装包', r7.asset && r7.asset.name, 'OfferClaw-2.9.0-x64.exe');
+  globalThis.__electronApi.getAppInfo = prevGetAppInfo;
 } finally {
   try { rmSync(dir, { recursive: true, force: true }); } catch { /* Windows 偶发占用，忽略 */ }
 }

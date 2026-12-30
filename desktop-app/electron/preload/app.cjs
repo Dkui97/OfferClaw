@@ -10,7 +10,8 @@ const { pathToFileURL } = require('node:url');
 // 调用主进程**所有**已注册 handler、并订阅任意通道。现改为白名单：不在表内的通道直接抛错。
 // 表 = main.cjs / electron/*.cjs 中出现的全部 `jc:` 通道（含主进程主动 push 的事件通道）。
 const ALLOWED_IPC_CHANNELS = new Set([
-  'jc:app-info', 'jc:autostart-get', 'jc:autostart-set',
+  'jc:app-info', 'jc:app-update-cancel', 'jc:app-update-download', 'jc:app-update-install', 'jc:app-update-progress',
+  'jc:autostart-get', 'jc:autostart-set',
   'jc:backup-delete', 'jc:backup-dir-get', 'jc:backup-dir-pick', 'jc:backup-dir-set', 'jc:backup-read', 'jc:backup-write',
   'jc:boss-login', 'jc:boss-logout', 'jc:bridge-control', 'jc:bridge-token',
   'jc:camoufox-call', 'jc:camoufox-restart', 'jc:camoufox-status', 'jc:camoufox-stop', 'jc:clipboard-write',
@@ -47,6 +48,7 @@ const ALLOWED_IPC_CHANNELS = new Set([
   'jc:save-pdf-batch-progress', 'jc:save-qualified-jobs', 'jc:save-report-pdf', 'jc:show-item',
   'jc:skills-delete', 'jc:skills-import', 'jc:skills-list', 'jc:skills-read',
   'jc:webview-diag', 'jc:webview-input', 'jc:webview-input-done', 'jc:webview-open-link', 'jc:webview-source',
+  'jc:workbuddy-chat', 'jc:workbuddy-login', 'jc:workbuddy-models', 'jc:workbuddy-status',
   'jc:window-always-on-top', 'jc:window-always-on-top-changed', 'jc:window-always-on-top-set',
   'jc:window-close', 'jc:window-focus-changed', 'jc:window-is-maximized', 'jc:window-maximize',
   'jc:window-maximized-changed', 'jc:window-minimize',
@@ -72,6 +74,17 @@ const api = {
 
   // 应用信息（名称、版本号）— 标题栏使用
   getAppInfo: () => ipcRenderer.invoke('jc:app-info'),
+
+  // ===== 应用内自动更新（主进程下载安装包 + 按系统安装；渲染层只询问与展示进度）=====
+  appUpdateDownload: (payload) => ipcRenderer.invoke('jc:app-update-download', payload || {}),
+  appUpdateCancel: () => ipcRenderer.invoke('jc:app-update-cancel'),
+  appUpdateInstall: (payload) => ipcRenderer.invoke('jc:app-update-install', payload || {}),
+  // 下载 / 校验进度推送（主进程 → 渲染层），返回取消订阅函数
+  onAppUpdateProgress: (callback) => {
+    const listener = (_event, p) => callback(p);
+    ipcRenderer.on('jc:app-update-progress', listener);
+    return () => ipcRenderer.removeListener('jc:app-update-progress', listener);
+  },
 
   // 岗位队列存储模式（issue #10 / docs/存储迁移方案.md §5 回滚开关）：
   // 默认 'file'（<userData>/queue/queue-store.json）；设 BOSSCLAW_QUEUE_STORE=localstorage

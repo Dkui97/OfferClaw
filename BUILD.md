@@ -125,24 +125,18 @@ git push origin main
 ### 5.4 升版本号并提交
 
 ```bash
-cd desktop-app
-npm version patch --no-git-tag-version    # 2.6.4 → 2.6.5；minor / major 按需替换 patch
-cd ..
-
+npm --prefix desktop-app version patch --no-git-tag-version    # 2.6.4 → 2.6.5；minor / major 按需替换 patch
 git diff --stat    # 确认仅 package.json 与 package-lock.json 的 version 变更
-git add desktop-app/package.json desktop-app/package-lock.json
-git commit -m "chore: release v2.6.5"
-git push origin main
+git commit -am "chore: release v2.6.5"
 ```
 
-`--no-git-tag-version` 表示只改版本号，不自动提交、不自动打 tag，由后续手动完成。
+`--no-git-tag-version` 表示只改版本号，不自动提交、不自动打 tag，由后续手动完成；`git commit -am` 只暂存已跟踪文件，需确保 5.3 已提交、工作区无其他改动。
 
 ### 5.5 打 tag 并推送（触发 Release）
 
 ```bash
 git tag -a v2.6.5 -m "Release v2.6.5"
-git log -1 --oneline v2.6.5     # 确认 tag 指向 chore: release v2.6.5 提交
-git push origin v2.6.5
+git push origin main v2.6.5     # 同时推送 release 提交与 tag；推送前可用 git log -1 --oneline v2.6.5 核对
 ```
 
 ### 5.6 等待 CI 并验收

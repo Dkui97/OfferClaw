@@ -48,7 +48,7 @@ export const electronApi = {
     chrome: api().versions?.chrome || 'unknown',
     node: api().versions?.node || 'unknown',
   }),
-  getAppInfo: async (): Promise<{ name: string; version: string } | null> => {
+  getAppInfo: async (): Promise<{ name: string; version: string; platform?: string; arch?: string; packaged?: boolean; portable?: boolean } | null> => {
     try {
       const fn = api().getAppInfo;
       if (!fn) return null;
@@ -56,6 +56,60 @@ export const electronApi = {
     } catch {
       return null;
     }
+  },
+
+  // 应用内自动更新（主进程下载安装包 + 按系统安装；缺失时安全降级，不抛错）
+  appUpdate: {
+    download: async (payload: {
+      version?: string; name?: string; url?: string; size?: number; sha256?: string;
+    }): Promise<{ ok: boolean; canceled?: boolean; filePath?: string; bytes?: number; reused?: boolean; error?: string }> => {
+      try {
+        const fn = api().appUpdateDownload;
+        if (!fn) return { ok: false, error: '自动更新 API 不可用（仅桌面端可用）' };
+        const r = await fn(payload);
+        return {
+          ok: Boolean(r?.ok),
+          canceled: Boolean(r?.canceled),
+          filePath: r?.filePath,
+          bytes: r?.bytes,
+          reused: Boolean(r?.reused),
+          error: r?.error,
+        };
+      } catch (e) {
+        return { ok: false, error: (e as Error).message };
+      }
+    },
+    cancel: async (): Promise<{ ok: boolean; canceled?: boolean; error?: string }> => {
+      try {
+        const fn = api().appUpdateCancel;
+        if (!fn) return { ok: false, canceled: false, error: '自动更新 API 不可用' };
+        const r = await fn();
+        return { ok: Boolean(r?.ok), canceled: Boolean(r?.canceled), error: r?.error };
+      } catch (e) {
+        return { ok: false, error: (e as Error).message };
+      }
+    },
+    install: async (payload?: { filePath?: string }): Promise<{
+      ok: boolean; willQuit?: boolean; mode?: string; message?: string; error?: string;
+    }> => {
+      try {
+        const fn = api().appUpdateInstall;
+        if (!fn) return { ok: false, error: '自动更新 API 不可用（仅桌面端可用）' };
+        const r = await fn(payload || {});
+        return {
+          ok: Boolean(r?.ok),
+          willQuit: Boolean(r?.willQuit),
+          mode: r?.mode,
+          message: r?.message,
+          error: r?.error,
+        };
+      } catch (e) {
+        return { ok: false, error: (e as Error).message };
+      }
+    },
+    onProgress: (callback: (progress: {
+      phase?: string; received?: number; total?: number; percent?: number; bytesPerSecond?: number;
+    }) => void) => (api().onAppUpdateProgress || noopUnsub)(callback),
   },
 
   // 窗口控制：API 缺失时一律静默 no-op（不影响其它逻辑）

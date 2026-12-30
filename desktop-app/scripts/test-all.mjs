@@ -73,6 +73,8 @@ const SUITES = [
   'llm-params-regression.mjs',
   // 版本更新检查：版本比较用字符串会静默判错（2.10.0 < 2.9.0），必须断言
   'update-check-regression.mjs',
+  // 应用内自动更新：下载地址白名单 / 包名校验 / 已有包复用 + SHA-256 / 安装路径限制
+  'updater-regression.mjs',
   'material-path-regression.mjs',
   'greeting-regression.mjs',
   'humanize-regression.mjs',
