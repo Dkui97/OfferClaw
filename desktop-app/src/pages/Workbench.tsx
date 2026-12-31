@@ -540,7 +540,8 @@ export default function Workbench() {
    *  该岗位只能等兜底超时 → 被误判「投递失败」（用户实测现象）。收口由通道自身负责。 */
   const deliveryInFlightRef = useRef(false);
   // 最近一次记录的投递阶段（用于进度日志去重：同一阶段反复回传时只记一条，避免刷屏）
-  const lastApplyStageRef = useRef<TaskStage | ''>('');
+  // 'navigating' 只用于进度日志去重（不是 TaskStage，不驱动状态机）
+  const lastApplyStageRef = useRef<TaskStage | 'navigating' | ''>('');
   // P01：runNext 互斥守卫。只允许一个投递循环在途；执行中再有触发则排队，结束后续跑。
   // 解决多入口（running effect / handleDelivered / 失败分支 / 采集）并发进入 runNext，
   // 造成 activeId/applyStage 相互覆盖、看门狗绑错、waitForSlot 并发等待者超发动作预算的问题。
@@ -2895,7 +2896,8 @@ export default function Workbench() {
       return;
     }
     activeTabRef.current = domTab;
-    setApplyStage('open_job');
+    // 注意：这里只开页并记日志，不进入「沟通阶段」/不启动 55s 超时计时 ——
+    // 真正下发沟通动作（start-apply）要等岗位间隔节流（+限速器槽位）结束，见下方 armTimeout / setApplyStage。
     addLog('info', `已在新标签页打开岗位，开始真实沟通投递：${candidate.job?.title || '岗位'}`);
 
     // 单线性等待 DOM 投递终态：runNext 在此挂起，终态由 handleApplyStage 回写 domWaitRef，
@@ -2913,9 +2915,15 @@ export default function Workbench() {
           if (timerRef) clearTimeout(timerRef);
           resolve({ mode, payload, tabId });
         };
-        // 兜底超时：先于看门狗（commStuckTimeoutSec，默认 60s）收敛，避免与超时看门狗双重处理
+        // 兜底超时：先于看门狗（commStuckTimeoutSec，默认 60s）收敛，避免与超时看门狗双重处理。
+        // ⚠️ 计时必须从「真正下发沟通动作（sendOnce）」时才开始（见 armTimeout）：此前要先等
+        // 岗位间隔节流（betweenJobsSeconds 默认 20s，±35% 抖动后 13~27s）与限速器槽位（最长约 1 分钟）；
+        // 把它们算进 55s 预算里，聊天页稍慢（输入框渲染/会话加载）就会误报「DOM 沟通投递超时（55s）」。
         const stuckSec = Math.max(30, Number(useSettingsStore.getState().config.commStuckTimeoutSec) || 60);
-        timerRef = setTimeout(() => settle('timeout', { error: `DOM 沟通投递超时（${stuckSec - 5}s），已跳过该岗位` }), (stuckSec - 5) * 1000);
+        const armTimeout = () => {
+          if (timerRef || settled) return;
+          timerRef = setTimeout(() => settle('timeout', { error: `DOM 沟通投递超时（${stuckSec - 5}s），已跳过该岗位` }), (stuckSec - 5) * 1000);
+        };
         domWaitRef.current = settle;
         // 页面加载（waitDomReady）与投递节奏（awaitDeliveryGap）并行，随后才下发 start-apply（domApply）。
         const payload = { job: candidate.job, greeting: finalGreeting };
@@ -2956,7 +2964,13 @@ export default function Workbench() {
             settle('aborted', { error: '用户已暂停投递，本岗位沟通动作未下发' });
             return;
           }
-          if (!webviewApi.current) return;
+          if (!webviewApi.current) {
+            settle('failed', { error: '内置浏览器不可用，本岗位沟通动作未下发' });
+            return;
+          }
+          // 从这里开始才是真正的沟通阶段：超时计时与沟通阶段看门狗都只计量这一段
+          setApplyStage('open_job');
+          armTimeout();
           sendOnce();
           // 「继续沟通/立即沟通」的沟通入口常整页跳转到聊天页（app.zhipin.com / /web/geek/chat），导航会使 preload 重注入、
           // 原 domApply 被中断 → 只发了 BOSS 系统招呼而 AI 招呼没写进去。检测到已跳到聊天页且新 preload 就绪后，
@@ -3238,6 +3252,15 @@ export default function Workbench() {
       if (domWaitRef.current) { domWaitRef.current('success', {}, tabId); return; }
       if (!activeId) return;
       handleDelivered(activeId, tabId);
+      return;
+    }
+    // 点击「立即沟通/继续沟通」已受理、等待整页跳转聊天页：只做进度日志（不驱动终态）。
+    // 之前该阶段被静默忽略，点击未生效时日志停在「打开沟通窗口」直到 55s 超时，无从排查。
+    if (stage === 'navigating') {
+      if (lastApplyStageRef.current !== 'navigating') {
+        lastApplyStageRef.current = 'navigating';
+        addLog('info', `${active?.job?.title || '岗位'}：${String(data?.message || '沟通入口需要跳转聊天页，等待聊天窗口就绪…')}`);
+      }
       return;
     }
     if (TRACKED_STAGES.includes(stage as TaskStage)) {

@@ -1718,10 +1718,18 @@ async function domApplyOnce({ job = {}, greeting = '' } = {}) {
     }
     notify('apply-stage', { stage: 'open_chat', label: '打开沟通窗口' });
     let input = chatInput();
+    // 是否已在完整聊天页（/web/geek/chat 等）：聊天页只等「岗位自己的会话」加载出输入框，
+    // 绝不在此页调用 enterChat 去点页面上任何沟通按钮（产品口径：不自行点击/切换会话）。
+    const onChatPage = /(\/web\/geek\/chat|\/chat(?:\/|\?|$))/i.test(location.href);
     // 已进入聊天页但输入框未就绪（渲染慢 / 正在进入对应会话）：给足等待，不立即失败。
-    // 产品口径：不自行点击左侧会话列表切换会话，只等岗位自己的会话加载出来。
-    if (!input && /(\/web\/geek\/chat|\/chat(?:\/|\?|$))/i.test(location.href)) {
+    if (!input && onChatPage) {
+      notify('apply-stage', { stage: 'log', message: '已进入聊天页，等待岗位会话加载出聊天输入框…' });
       input = await waitFor(() => chatInput(), 30000, '聊天输入框就绪');
+      if (!input) {
+        notifyDiag('聊天页未出现可编辑输入框，现场诊断：');
+        notify('apply-stage', { stage: 'failed', error: '聊天页未加载出岗位会话（未找到可编辑的聊天输入框），请重试', sent: false });
+        return;
+      }
     }
     if (!input) input = await enterChat();
     if (!input) {

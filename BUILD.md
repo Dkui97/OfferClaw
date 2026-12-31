@@ -126,8 +126,9 @@ git push origin main
 
 ```bash
 npm --prefix desktop-app version patch --no-git-tag-version    # 2.6.4 → 2.6.5；minor / major 按需替换 patch
+VERSION=$(node -p "require('./desktop-app/package.json').version")   # 自动读取刚升好的版本号，后续命令统一复用
 git diff --stat    # 确认仅 package.json 与 package-lock.json 的 version 变更
-git commit -am "chore: release v2.6.5"
+git commit -am "chore: release v$VERSION"
 ```
 
 `--no-git-tag-version` 表示只改版本号，不自动提交、不自动打 tag，由后续手动完成；`git commit -am` 只暂存已跟踪文件，需确保 5.3 已提交、工作区无其他改动。
@@ -135,9 +136,11 @@ git commit -am "chore: release v2.6.5"
 ### 5.5 打 tag 并推送（触发 Release）
 
 ```bash
-git tag -a v2.6.5 -m "Release v2.6.5"
-git push origin main v2.6.5     # 同时推送 release 提交与 tag；推送前可用 git log -1 --oneline v2.6.5 核对
+git tag -a "v$VERSION" -m "Release v$VERSION"
+git push origin main "v$VERSION"     # 同时推送 release 提交与 tag；推送前可用 git log -1 --oneline "v$VERSION" 核对
 ```
+
+> 5.4 与 5.5 需在同一终端连续执行，`VERSION` 变量会被 5.5 复用；若中途换了终端，先重新执行一次 `VERSION=$(node -p "require('./desktop-app/package.json').version")` 即可，无需手填版本号。
 
 ### 5.6 等待 CI 并验收
 
